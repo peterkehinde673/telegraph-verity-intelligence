@@ -75,6 +75,46 @@ test("rejects malformed uncertainty entries", () => {
   assert.ok(errors.includes("uncertainty[1].message is required"));
 });
 
+test("canonical response validation enforces typed fields and accepts explicit abstentions", () => {
+  const base = {
+    verdict: "confirmed",
+    confidence: 0.8,
+    evidence: [],
+    uncertainty: [],
+    retrieved_at: "2026-11-01T00:00:00.000Z"
+  };
+  const valid = [
+    { ...base, intent: "THREAT_INTELLIGENCE_INDICATOR", malicious: true, answer: { malicious: true } },
+    { ...base, intent: "CVE_LOOKUP_CVSS", cvss_score: 7.5, answer: { cvss_score: 7.5 } },
+    { ...base, intent: "VULNERABILITY_TRIAGE_GENERAL", cvss_base_score: 6.2, answer: { cvss_base_score: 6.2 } },
+    { ...base, intent: "SENTIMENT_ANALYSIS_GENERAL", sentiment: "Mixed", score: 0.1, reason: "Both polarity scores exceed neutral.", answer: { sentiment: "Mixed", score: 0.1, reason: "Both polarity scores exceed neutral." } }
+  ];
+  for (const response of valid) assert.deepEqual(validateVerityResponse(response, response.intent), []);
+
+  const malformed = {
+    ...base,
+    intent: "CVE_LOOKUP_CVSS",
+    cvss_score: 12,
+    answer: { cvss_score: 8 }
+  };
+  const errors = validateVerityResponse(malformed, malformed.intent);
+  assert.ok(errors.some(error => error.includes("top-level cvss_score must match")));
+  const outOfRange = validateVerityResponse({ ...malformed, cvss_score: 12, answer: { cvss_score: 12 } }, malformed.intent);
+  assert.ok(outOfRange.some(error => error.includes("finite number from 0 to 10")));
+
+  const abstention = {
+    ...base,
+    intent: "SENTIMENT_ANALYSIS_GENERAL",
+    verdict: "insufficient_evidence",
+    confidence: 0,
+    sentiment: null,
+    score: null,
+    reason: "No classifier evidence is available.",
+    answer: { sentiment: null, score: null, reason: "No classifier evidence is available." }
+  };
+  assert.ok(validateVerityResponse(abstention, abstention.intent).some(error => error.includes("must be Positive, Negative, Neutral, or Mixed")));
+});
+
 test("rejects a non-object response", () => {
   assert.deepEqual(validateVerityResponse(null), ["response must be an object"]);
 });

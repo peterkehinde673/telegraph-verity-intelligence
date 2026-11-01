@@ -8,6 +8,13 @@ export interface IntentRequest {
   input: unknown;
 }
 
+export class IntentRequestRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IntentRequestRejectedError";
+  }
+}
+
 export type IntentHandler = (
   input: unknown
 ) => Promise<VerityResponse>;
@@ -76,6 +83,21 @@ export function requestToIntentRequest(
 
   const candidate = body as Record<string, unknown>;
   if (typeof candidate.intent !== "string") return null;
+
+  if (Object.hasOwn(candidate, "input")) {
+    return { intent: candidate.intent, input: candidate.input };
+  }
+
+  const directCanonicalField: Record<string, string> = {
+    THREAT_INTELLIGENCE_INDICATOR: "indicator",
+    VULNERABILITY_TRIAGE_GENERAL: "cve_id",
+    CVE_LOOKUP_CVSS: "cve_id",
+    SENTIMENT_ANALYSIS_GENERAL: "text"
+  };
+  const field = directCanonicalField[candidate.intent];
+  if (field) {
+    return { intent: candidate.intent, input: { [field]: candidate[field] } };
+  }
 
   return {
     intent: candidate.intent,

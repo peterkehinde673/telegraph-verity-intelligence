@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { VERITY_INTENTS } from "../dist/intents/catalogue.js";
+import { TELEGRAPH_CANONICAL_NAME } from "../dist/intents/canonical-name.js";
 
 const INTENTS_URL = "https://devnode.telegraphprotocol.com/engine/v1/intents";
 const MINERS_URL = "https://devnode.telegraphprotocol.com/api/miners";
@@ -24,13 +25,17 @@ const canonicalNames = new Set(
     .filter((name) => typeof name === "string")
 );
 
-const missing = VERITY_INTENTS.filter((intent) => !canonicalNames.has(intent));
-if (missing.length > 0) {
-  console.error("Non-canonical Verity Intents:", missing.join(", "));
+const missingNames = [...new Set(VERITY_INTENTS.map((intent) => TELEGRAPH_CANONICAL_NAME[intent]))]
+  .filter((name) => !canonicalNames.has(name));
+const missing = Object.entries(TELEGRAPH_CANONICAL_NAME)
+  .filter(([alias, canonical]) => !canonicalNames.has(canonical))
+  .map(([alias, canonical]) => `${alias} -> ${canonical}`);
+if (missingNames.length > 0) {
+  console.error("Verity Intents mapped to names absent from the live canonical set:", missing.join(", "));
   process.exit(1);
 }
 
-console.log(`All ${VERITY_INTENTS.length} Verity Intents are present in the live canonical set.`);
+console.log(`All ${VERITY_INTENTS.length} local Intent names map to ${new Set(VERITY_INTENTS.map((intent) => TELEGRAPH_CANONICAL_NAME[intent])).size} names present in the live canonical set.`);
 
 if (process.argv[2]) {
   const requestedId = Number(process.argv[2]);

@@ -20,16 +20,28 @@ function manifestIntentLists(text) {
   return [endpoint, inputSchema, supported];
 }
 
-test("new local intents stay out of manifests until gates pass; original 29 stay consistent", async () => {
+test("canonical evaluation intents are declared consistently while original manifest intents remain", async () => {
   const unadvertised = ["NEWS_SEARCH", "WEB_SEARCH", "TWITTER_SEARCH", "SENTIMENT_ANALYSIS", "ONCHAIN_METRIC_VERIFY", "SLA_COMPLIANCE"];
   const expected = VERITY_INTENTS.filter(intent => !unadvertised.includes(intent));
-  assert.equal(expected.length, 29);
+  assert.equal(expected.length, 33);
 
   for (const path of ["miner.yaml", "miner.yaml.template"]) {
     const text = await readFile(path, "utf8");
     for (const list of manifestIntentLists(text)) {
       assert.deepEqual(list, expected, `${path} intent list`);
       for (const intent of unadvertised) assert.equal(list.includes(intent), false);
+      for (const intent of ["THREAT_INTELLIGENCE_INDICATOR", "VULNERABILITY_TRIAGE_GENERAL", "CVE_LOOKUP_CVSS", "SENTIMENT_ANALYSIS_GENERAL"]) {
+        assert.equal(list.includes(intent), true, `${path} must declare ${intent}`);
+      }
+    }
+    assert.match(text, /name: indicator[\s\S]*?intents: \[THREAT_INTELLIGENCE_INDICATOR\]/);
+    assert.match(text, /name: cve_id[\s\S]*?intents: \[CVE_LOOKUP_CVSS, VULNERABILITY_TRIAGE_GENERAL\]/);
+    assert.match(text, /name: text[\s\S]*?intents: \[SENTIMENT_ANALYSIS_GENERAL\]/);
+    for (const field of ["malicious", "cvss_score", "cvss_base_score", "sentiment", "score", "reason"]) {
+      assert.match(text, new RegExp(`^    ${field}:`, "m"), `${path} output schema must document ${field}`);
     }
   }
+
+  const candidate = await readFile("miner-integrate-candidate.yaml", "utf8");
+  for (const list of manifestIntentLists(candidate)) assert.deepEqual(list, VERITY_INTENTS);
 });

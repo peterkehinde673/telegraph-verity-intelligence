@@ -33,6 +33,13 @@ export interface VerityResponse<TAnswer = unknown> {
   evidence: VerityEvidence[];
   uncertainty: VerityUncertainty[];
   retrieved_at: string;
+  /** Canonical successful result fields are mirrored at top level for Telegraph's parser. */
+  malicious?: boolean;
+  cvss_score?: number;
+  cvss_base_score?: number;
+  sentiment?: "Positive" | "Negative" | "Neutral" | "Mixed";
+  score?: number;
+  reason?: string;
 }
 
 const VERDICTS: readonly VerityVerdict[] = [
@@ -56,6 +63,51 @@ function isTimestamp(value: unknown): value is string {
   return nonEmptyString(value) && Number.isFinite(Date.parse(value));
 }
 
+function validateCanonicalAnswer(intent: string, response: Record<string, unknown>): string[] {
+  const canonicalFields: Record<string, { field: string; type: "boolean" | "score" | "sentiment" }> = {
+    THREAT_INTELLIGENCE_INDICATOR: { field: "malicious", type: "boolean" },
+    CVE_LOOKUP_CVSS: { field: "cvss_score", type: "score" },
+    VULNERABILITY_TRIAGE_GENERAL: { field: "cvss_base_score", type: "score" },
+    SENTIMENT_ANALYSIS_GENERAL: { field: "sentiment", type: "sentiment" }
+  };
+  const contract = canonicalFields[intent];
+  if (!contract) return [];
+  const errors: string[] = [];
+  const answer = isRecord(response.answer) ? response.answer : undefined;
+  if (!answer) return [`${intent} answer must be an object`];
+  const fieldValue = answer[contract.field];
+  const topLevelValue = response[contract.field];
+  if (!Object.hasOwn(response, contract.field) || topLevelValue !== fieldValue) {
+    errors.push(`${intent} top-level ${contract.field} must match answer.${contract.field}`);
+  }
+
+  if (contract.type === "boolean") {
+    if (typeof fieldValue !== "boolean") {
+      errors.push(`${intent} answer.${contract.field} must be boolean on a successful response`);
+    }
+  } else if (contract.type === "score") {
+    if (typeof fieldValue !== "number" || !Number.isFinite(fieldValue) || fieldValue < 0 || fieldValue > 10) {
+      errors.push(`${intent} answer.${contract.field} must be a finite number from 0 to 10`);
+    }
+  } else {
+    if (!["Positive", "Negative", "Neutral", "Mixed"].includes(String(fieldValue))) {
+      errors.push(`${intent} answer.sentiment must be Positive, Negative, Neutral, or Mixed`);
+    }
+    const score = answer.score;
+    if (!Object.hasOwn(response, "score") || response.score !== score) {
+      errors.push(`${intent} top-level score must match answer.score`);
+    }
+    if (!Object.hasOwn(response, "reason") || response.reason !== answer.reason) {
+      errors.push(`${intent} top-level reason must match answer.reason`);
+    }
+    if (typeof score !== "number" || !Number.isFinite(score) || score < -1 || score > 1) {
+      errors.push(`${intent} answer.score must be a finite number from -1 to 1`);
+    }
+    if (!nonEmptyString(answer.reason)) errors.push(`${intent} answer.reason must be a non-empty string`);
+  }
+  return errors;
+}
+
 export function validateVerityResponse(
   response: unknown,
   expectedIntent?: string
@@ -75,6 +127,8 @@ export function validateVerityResponse(
   } else if (expectedIntent !== undefined && response.intent !== expectedIntent) {
     errors.push("intent must match the requested Intent");
   }
+
+  if (typeof response.intent === "string") errors.push(...validateCanonicalAnswer(response.intent, response));
 
   if (typeof response.verdict !== "string" || !(VERDICTS as readonly string[]).includes(response.verdict)) {
     errors.push("verdict must be a supported Verity verdict");

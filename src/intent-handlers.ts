@@ -35,10 +35,12 @@ import { reviewSecurity } from "./intents/security-review.js";
 import { verifyRegression } from "./intents/regression-verify.js";
 import { verifyCodePatch } from "./intents/code-patch-verify.js";
 import { triageVulnerabilities } from "./intents/vulnerability-triage.js";
+import { cveLookupCvss, sentimentAnalysisGeneral, threatIntelligenceIndicator, vulnerabilityTriageGeneral } from "./intents/canonical-compatibility.js";
 import { wikipediaSearch, crossrefSearch, googleNewsRss } from "./providers/public-sources.js";
 import { malwareBazaarLookup } from "./providers/malware-bazaar.js";
 import { googleFactCheck } from "./providers/google-fact-check.js";
 import { readUrl } from "./providers/jina-reader.js";
+import type { ThreatIntelligenceOptions } from "./intents/threat-intelligence.js";
 
 export interface IntentProviderDependencies {
   FACT_CHECK?: FactCheckOptions;
@@ -49,6 +51,7 @@ export interface IntentProviderDependencies {
   WEB_SEARCH?: WebSearchOptions;
   TWITTER_SEARCH?: TwitterSearchOptions;
   SENTIMENT_ANALYSIS?: SentimentAnalysisOptions;
+  THREAT_INTELLIGENCE?: ThreatIntelligenceOptions;
   ONCHAIN_METRIC_VERIFY?: OnchainMetricVerifyOptions;
   ACADEMIC_SEARCH?: AcademicSearchOptions;
   CONTENT_EXTRACTION?: ContentExtractionOptions;
@@ -135,6 +138,10 @@ export function createIntentHandlers(
       stringInput(input, "text"),
       providers.SENTIMENT_ANALYSIS ?? defaultSentimentAnalysisOptions()
     )),
+    SENTIMENT_ANALYSIS_GENERAL: handler((input) => sentimentAnalysisGeneral(
+      input,
+      providers.SENTIMENT_ANALYSIS ?? defaultSentimentAnalysisOptions()
+    )),
     ONCHAIN_METRIC_VERIFY: handler((input) => onchainMetricVerify(input, providers.ONCHAIN_METRIC_VERIFY ?? defaultEthereumRpcOptions())),
     SLA_COMPLIANCE: handler(async (input) => slaCompliance(input)),
     ACADEMIC_SEARCH: handler((input) => academicSearch(stringInput(input, "query"), providers.ACADEMIC_SEARCH ?? { searchImpl: crossrefSearch })),
@@ -151,6 +158,7 @@ export function createIntentHandlers(
     EMAIL_SECURITY: handler((input) => checkEmailSecurity(stringInput(input, "domain"), providers.EMAIL_SECURITY)),
     MALWARE_DETECTION: handler((input) => detectMalware(stringInput(input, "indicator"), providers.MALWARE_DETECTION ?? (process.env.MALWAREBAZAAR_AUTH_KEY ? { lookupImpl: (indicator, type) => malwareBazaarLookup(indicator, process.env.MALWAREBAZAAR_AUTH_KEY!) } : undefined))),
     CVE_LOOKUP: handler((input) => lookupCve(stringInput(input, "cve_id"), providers.CVE_LOOKUP)),
+    CVE_LOOKUP_CVSS: handler((input) => cveLookupCvss(input, providers.CVE_LOOKUP)),
     SSL_VERIFICATION: handler((input) => {
       const value = objectInput(input);
       const port = typeof value.port === "number" ? value.port : 443;
@@ -158,12 +166,14 @@ export function createIntentHandlers(
     }),
     URL_SAFE: handler((input) => checkUrlSafe(stringInput(input, "url"))),
     THREAT_IP_REPUTATION: handler((input) => checkThreatIpReputation(stringInput(input, "ip_address") || stringInput(input, "ip"))),
-    THREAT_INTELLIGENCE: handler((input) => lookupThreatIntelligence(input)),
+    THREAT_INTELLIGENCE: handler((input) => lookupThreatIntelligence(input, providers.THREAT_INTELLIGENCE)),
+    THREAT_INTELLIGENCE_INDICATOR: handler((input) => threatIntelligenceIndicator(input, providers.THREAT_INTELLIGENCE)),
     PLAGIARISM_DETECTION: handler((input) => detectPlagiarism(input)),
     SECURITY_REVIEW: handler((input) => reviewSecurity(input)),
     REGRESSION_VERIFY: handler((input) => verifyRegression(input)),
     CODE_PATCH_VERIFY: handler((input) => verifyCodePatch(input)),
     VULNERABILITY_TRIAGE: handler(async (input) => triageVulnerabilities(input)),
+    VULNERABILITY_TRIAGE_GENERAL: handler((input) => vulnerabilityTriageGeneral(input, providers.CVE_LOOKUP)),
     CODE_REVIEW: handler((input) => reviewCode(
       stringInput(input, "code") || stringInput(input, "source_code") || stringInput(input, "diff")
     )),

@@ -10,6 +10,7 @@ const expectedIntents = [
   "WEB_SEARCH",
   "TWITTER_SEARCH",
   "SENTIMENT_ANALYSIS",
+  "SENTIMENT_ANALYSIS_GENERAL",
   "ONCHAIN_METRIC_VERIFY",
   "SLA_COMPLIANCE",
   "ACADEMIC_SEARCH",
@@ -26,20 +27,23 @@ const expectedIntents = [
   "EMAIL_SECURITY",
   "MALWARE_DETECTION",
   "CVE_LOOKUP",
+  "CVE_LOOKUP_CVSS",
   "SSL_VERIFICATION",
   "DNS_RECORD_LOOKUP",
   "CODE_REVIEW",
   "URL_SAFE",
   "THREAT_IP_REPUTATION",
   "THREAT_INTELLIGENCE",
+  "THREAT_INTELLIGENCE_INDICATOR",
   "PLAGIARISM_DETECTION",
   "SECURITY_REVIEW",
   "REGRESSION_VERIFY",
   "CODE_PATCH_VERIFY",
-  "VULNERABILITY_TRIAGE"
+  "VULNERABILITY_TRIAGE",
+  "VULNERABILITY_TRIAGE_GENERAL"
 ];
 
 test("the Verity scope contains the configured intents", () => {
-  assert.equal(expectedIntents.length, 35);
-  assert.equal(new Set(expectedIntents).size, 35);
+  assert.equal(expectedIntents.length, 39);
+  assert.equal(new Set(expectedIntents).size, 39);
 });

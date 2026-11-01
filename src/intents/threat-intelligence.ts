@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
 
-export type ThreatIndicatorType = "ip" | "domain" | "url" | "sha256";
+export type ThreatIndicatorType = "ip" | "domain" | "url" | "sha256" | "sha1" | "md5" | "cve";
 
 export interface ThreatIntelligencePulse {
   name: string;
@@ -28,11 +28,18 @@ export interface ThreatIntelligenceOptions {
   now?: () => string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function normalizeIndicator(input: string, type: ThreatIndicatorType): string | undefined {
   const value = input.trim();
   if (!value) return undefined;
   if (type === "ip") return isIP(value) ? value : undefined;
   if (type === "sha256") return /^[a-f0-9]{64}$/i.test(value) ? value.toLowerCase() : undefined;
+  if (type === "sha1") return /^[a-f0-9]{40}$/i.test(value) ? value.toLowerCase() : undefined;
+  if (type === "md5") return /^[a-f0-9]{32}$/i.test(value) ? value.toLowerCase() : undefined;
+  if (type === "cve") return /^CVE-\d{4}-\d{4,}$/i.test(value) ? value.toUpperCase() : undefined;
   if (type === "url") {
     try {
       const parsed = new URL(value);
@@ -53,7 +60,9 @@ export async function alienVaultOtxLookup(
   apiKey: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<{ pulse_count: number; pulses: ThreatIntelligencePulse[] }> {
-  const otxType = type === "ip" ? "IPv4" : type === "sha256" ? "file" : type === "url" ? "url" : "domain";
+  const otxType = type === "ip" ? (isIP(indicator) === 6 ? "IPv6" : "IPv4")
+    : ["sha256", "sha1", "md5"].includes(type) ? "file"
+      : type === "cve" ? "cve" : type === "url" ? "url" : "domain";
   const endpoint = new URL(
     `https://otx.alienvault.com/api/v1/indicators/${otxType}/${encodeURIComponent(indicator)}/general`
   );
@@ -63,20 +72,27 @@ export async function alienVaultOtxLookup(
   });
   if (!response.ok) throw new Error(`AlienVault OTX returned HTTP ${response.status}.`);
 
-  const data = await response.json() as {
-    pulse_info?: {
-      count?: number;
-      pulses?: Array<{ name?: string; description?: string; created?: string; modified?: string; tags?: string[] }>;
-    };
-  };
-  const pulses = (data.pulse_info?.pulses ?? []).map((pulse) => ({
+  const data: unknown = await response.json();
+  const pulseInfo = isRecord(data) && isRecord(data.pulse_info) ? data.pulse_info : undefined;
+  if (!pulseInfo || !Number.isInteger(pulseInfo.count) || (pulseInfo.count as number) < 0 || !Array.isArray(pulseInfo.pulses)) {
+    throw new Error("AlienVault OTX returned an invalid response.");
+  }
+  const validPulses = pulseInfo.pulses.every((pulse) => isRecord(pulse) &&
+    (pulse.name === undefined || typeof pulse.name === "string") &&
+    (pulse.description === undefined || typeof pulse.description === "string") &&
+    (pulse.created === undefined || typeof pulse.created === "string") &&
+    (pulse.modified === undefined || typeof pulse.modified === "string") &&
+    (pulse.tags === undefined || (Array.isArray(pulse.tags) && pulse.tags.every(tag => typeof tag === "string"))));
+  if (!validPulses) throw new Error("AlienVault OTX returned an invalid response.");
+
+  const pulses = (pulseInfo.pulses as Array<{ name?: string; description?: string; created?: string; modified?: string; tags?: string[] }>).map((pulse) => ({
     name: pulse.name ?? "Untitled threat pulse",
     ...(pulse.description ? { description: pulse.description.slice(0, 1000) } : {}),
     ...(pulse.created ? { created: pulse.created } : {}),
     ...(pulse.modified ? { modified: pulse.modified } : {}),
     tags: Array.isArray(pulse.tags) ? pulse.tags.slice(0, 20) : []
   }));
-  return { pulse_count: data.pulse_info?.count ?? pulses.length, pulses };
+  return { pulse_count: pulseInfo.count as number, pulses };
 }
 
 export async function lookupThreatIntelligence(
@@ -88,7 +104,7 @@ export async function lookupThreatIntelligence(
   const type = typeof value.indicator_type === "string" ? value.indicator_type.toLowerCase() as ThreatIndicatorType : "ip";
   const retrievedAt = options.now?.() ?? new Date().toISOString();
 
-  if (!["ip", "domain", "url", "sha256"].includes(type)) {
+  if (!["ip", "domain", "url", "sha256", "sha1", "md5", "cve"].includes(type)) {
     return {
       intent: "THREAT_INTELLIGENCE",
       verdict: "rejected",
