@@ -112,18 +112,13 @@ export async function threatIntelligenceIndicator(
   }
 
   const result = await lookupThreatIntelligence({ indicator, indicator_type: type }, options);
-  const abstained = result.verdict === "rejected" || result.verdict === "insufficient_evidence";
   const pulseCount = Number(record(result.answer).pulse_count);
-  if (abstained || pulseCount === 0) {
-    throw new IntentRequestRejectedError(result.uncertainty[0]?.message ?? "The configured threat-intelligence feed has insufficient evidence to establish malicious status.");
-  }
-  return {
-    ...result,
-    intent: "THREAT_INTELLIGENCE_INDICATOR",
-    malicious: true,
-    answer: { malicious: true },
-    uncertainty: result.uncertainty
-  };
+  const explanation = result.verdict === "rejected" || result.verdict === "insufficient_evidence"
+    ? result.uncertainty[0]?.message
+    : pulseCount > 0
+      ? "AlienVault OTX pulse matches are contextual reports and do not establish a reliable malicious classification."
+      : "No OTX pulse match was found; absence from this feed does not establish a benign classification.";
+  throw new IntentRequestRejectedError(explanation ?? "The available threat-intelligence feed cannot establish a reliable malicious or benign classification.");
 }
 
 export async function sentimentAnalysisGeneral(

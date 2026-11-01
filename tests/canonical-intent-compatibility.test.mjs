@@ -17,7 +17,7 @@ const nvdRecord = (metrics = {}) => ({
 const metric = baseScore => [{ cvssData: { baseScore, baseSeverity: "HIGH", vectorString: "CVSS:3.1/test" } }];
 const score = (label, value) => ({ label, score: value });
 
-test("all four canonical names are dispatched to distinct handlers and preserve the legacy names", async () => {
+test("canonical handlers dispatch and preserve legacy names; TII pulse matches do not assert maliciousness", async () => {
   const handlers = createIntentHandlers({
     THREAT_INTELLIGENCE: { lookupImpl: async () => ({ pulse_count: 1, pulses: [{ name: "Known report", tags: [] }] }) },
     SENTIMENT_ANALYSIS: { classifyImpl: async () => [score("positive", 0.8), score("neutral", 0.1), score("negative", 0.1)] },
@@ -25,7 +25,6 @@ test("all four canonical names are dispatched to distinct handlers and preserve 
   });
   const router = createIntentRouter(handlers);
   const cases = [
-    ["THREAT_INTELLIGENCE_INDICATOR", { indicator: "203.0.113.9" }, "malicious"],
     ["VULNERABILITY_TRIAGE_GENERAL", { cve_id: "CVE-2024-12345" }, "cvss_base_score"],
     ["CVE_LOOKUP_CVSS", { cve_id: "CVE-2024-12345" }, "cvss_score"],
     ["SENTIMENT_ANALYSIS_GENERAL", { text: "This is excellent." }, "sentiment"]
@@ -40,6 +39,10 @@ test("all four canonical names are dispatched to distinct handlers and preserve 
   for (const legacy of ["CVE_LOOKUP", "SENTIMENT_ANALYSIS", "THREAT_INTELLIGENCE", "VULNERABILITY_TRIAGE"]) {
     assert.equal(typeof handlers[legacy], "function", `${legacy} compatibility should remain`);
   }
+  const tii = createIntentHandlers({
+    THREAT_INTELLIGENCE: { lookupImpl: async () => ({ pulse_count: 1, pulses: [{ name: "Context only", tags: [] }] }) }
+  }).THREAT_INTELLIGENCE_INDICATOR;
+  await assert.rejects(tii({ indicator: "203.0.113.9" }), /do not establish a reliable malicious classification/i);
 });
 
 test("canonical CVE and vulnerability handlers return the requested v3.1 score without changing legacy CVE output", async () => {
@@ -102,7 +105,7 @@ test("canonical threat indicator infers supported types and abstains for actor a
       return { pulse_count: 0, pulses: [] };
     } }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  const noMatchMessage = /missing match does not establish that an indicator is benign/i;
+  const noMatchMessage = /absence from this feed does not establish a benign classification/i;
   await assert.rejects(handler({ indicator: "Example.COM" }), noMatchMessage);
   await assert.rejects(handler({ indicator: "cve-2024-12345" }), noMatchMessage);
   await assert.rejects(handler({ indicator: "a".repeat(40) }), noMatchMessage);
