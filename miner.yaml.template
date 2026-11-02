@@ -31,10 +31,10 @@ endpoints:
     external_path: /v1/intent
     method: POST
     description: >
-      Handles 29 Verity Intelligence intents through a unified JSON request
+      Handles the manifest-declared Verity Intelligence intents through a unified JSON request
       endpoint and returns a normalized response with verdict, confidence,
       answer, evidence, uncertainty, and retrieval timestamp.
-    intents: [FACT_CHECK, RESEARCH_QUERY, RESEARCH_SYNTHESIS, NEWS_HEADLINES, ACADEMIC_SEARCH, CONTENT_EXTRACTION, CONTENT_VERIFICATION, TEXT_AUTHENTICITY_CHECK, AI_TEXT_DETECTION, DEEPFAKE_DETECTION, MEDIA_AUTHENTICITY_CHECK, IMAGE_VERIFICATION, VIDEO_VERIFICATION, CONTENT_MODERATION, URL_SCAN, EMAIL_SECURITY, MALWARE_DETECTION, CVE_LOOKUP, SSL_VERIFICATION, DNS_RECORD_LOOKUP, CODE_REVIEW, URL_SAFE, THREAT_IP_REPUTATION, THREAT_INTELLIGENCE, PLAGIARISM_DETECTION, SECURITY_REVIEW, REGRESSION_VERIFY, CODE_PATCH_VERIFY, VULNERABILITY_TRIAGE]
+    intents: [FACT_CHECK, RESEARCH_QUERY, RESEARCH_SYNTHESIS, NEWS_HEADLINES, SENTIMENT_ANALYSIS_GENERAL, ACADEMIC_SEARCH, CONTENT_EXTRACTION, CONTENT_VERIFICATION, TEXT_AUTHENTICITY_CHECK, AI_TEXT_DETECTION, DEEPFAKE_DETECTION, MEDIA_AUTHENTICITY_CHECK, IMAGE_VERIFICATION, VIDEO_VERIFICATION, CONTENT_MODERATION, URL_SCAN, EMAIL_SECURITY, MALWARE_DETECTION, CVE_LOOKUP, CVE_LOOKUP_CVSS, SSL_VERIFICATION, DNS_RECORD_LOOKUP, CODE_REVIEW, URL_SAFE, THREAT_IP_REPUTATION, PLAGIARISM_DETECTION, SECURITY_REVIEW, REGRESSION_VERIFY, CODE_PATCH_VERIFY, VULNERABILITY_TRIAGE, VULNERABILITY_TRIAGE_GENERAL]
     content_type: application/json
     params:
       body:
@@ -43,16 +43,28 @@ endpoints:
             type: string
             intents: ["*"]
             description: Canonical Telegraph Intent name.
+        optional:
           - name: input
             type: object
             intents: ["*"]
-            description: Intent-specific structured input.
+            description: Project-style nested input for legacy calls; canonical named fields may instead be sent at the body root.
+          - name: indicator
+            type: string
+            intents: [MALWARE_DETECTION]
+            description: MD5, SHA-1, or SHA-256 file hash for malware reputation lookup.
+          - name: cve_id
+            type: string
+            intents: [CVE_LOOKUP_CVSS, VULNERABILITY_TRIAGE_GENERAL]
+            description: CVE identifier whose CVSS v3 or v3.1 score is requested.
+          - name: text
+            type: string
+            intents: [SENTIMENT_ANALYSIS_GENERAL]
+            description: English text to classify for sentiment.
 
 input_schema:
   type: object
   required:
     - intent
-    - input
   properties:
     intent:
       type: string
@@ -61,6 +73,7 @@ input_schema:
         - RESEARCH_QUERY
         - RESEARCH_SYNTHESIS
         - NEWS_HEADLINES
+        - SENTIMENT_ANALYSIS_GENERAL
         - ACADEMIC_SEARCH
         - CONTENT_EXTRACTION
         - CONTENT_VERIFICATION
@@ -75,20 +88,30 @@ input_schema:
         - EMAIL_SECURITY
         - MALWARE_DETECTION
         - CVE_LOOKUP
+        - CVE_LOOKUP_CVSS
         - SSL_VERIFICATION
         - DNS_RECORD_LOOKUP
         - CODE_REVIEW
         - URL_SAFE
         - THREAT_IP_REPUTATION
-        - THREAT_INTELLIGENCE
         - PLAGIARISM_DETECTION
         - SECURITY_REVIEW
         - REGRESSION_VERIFY
         - CODE_PATCH_VERIFY
         - VULNERABILITY_TRIAGE
+        - VULNERABILITY_TRIAGE_GENERAL
     input:
       type: object
-      description: Intent-specific structured input. For URL_SAFE, provide url; for THREAT_IP_REPUTATION, provide ip or ip_address; for THREAT_INTELLIGENCE, provide indicator and optional indicator_type; for PLAGIARISM_DETECTION, provide text and comparison_documents; for SECURITY_REVIEW, provide code or configuration; for REGRESSION_VERIFY, provide base_url and checks against an allowlisted HTTPS host; for CODE_PATCH_VERIFY, provide repository in owner/repo format and commit_sha; for VULNERABILITY_TRIAGE, provide findings with CVSS/severity, exploitation status, and asset context.
+      description: Intent-specific structured input. For MALWARE_DETECTION, provide an MD5, SHA-1, or SHA-256 file hash. The local THREAT_INTELLIGENCE_INDICATOR handler remains implemented but is intentionally not advertised because OTX results do not establish the required malicious boolean. For CVE_LOOKUP_CVSS and VULNERABILITY_TRIAGE_GENERAL, provide cve_id; the latter follows its live typed contract and returns CVSS v3.1 base score. For SENTIMENT_ANALYSIS_GENERAL, provide English text. Legacy URL_SAFE uses url; THREAT_IP_REPUTATION uses ip or ip_address; the unadvertised legacy THREAT_INTELLIGENCE handler accepts indicator and optional indicator_type; PLAGIARISM_DETECTION uses text and comparison_documents; SECURITY_REVIEW uses code or configuration; REGRESSION_VERIFY uses base_url and checks against an allowlisted HTTPS host; CODE_PATCH_VERIFY uses repository in owner/repo format and commit_sha; VULNERABILITY_TRIAGE uses findings with CVSS/severity, exploitation status, and asset context.
+    indicator:
+      type: string
+      description: Root-level input for MALWARE_DETECTION hash lookups; nested input.indicator remains available to internal legacy threat-intelligence handler code, which is not advertised by this manifest.
+    cve_id:
+      type: string
+      description: Root-level canonical parameter for CVE_LOOKUP_CVSS and VULNERABILITY_TRIAGE_GENERAL; alternatively nested under input.
+    text:
+      type: string
+      description: Root-level canonical parameter for SENTIMENT_ANALYSIS_GENERAL; alternatively nested under input.
 
 output_schema:
   type: object
@@ -130,6 +153,31 @@ output_schema:
     retrieved_at:
       type: string
       description: Timestamp indicating when information was retrieved or generated.
+    malicious:
+      type: boolean
+      description: Reserved for the retained local THREAT_INTELLIGENCE_INDICATOR handler, which is intentionally not advertised by this manifest.
+    cvss_score:
+      type: number
+      minimum: 0
+      maximum: 10
+      description: CVSS v3 base score returned by CVE_LOOKUP_CVSS on success; unavailable scores are rejected with HTTP 422.
+    cvss_base_score:
+      type: number
+      minimum: 0
+      maximum: 10
+      description: CVSS v3.1 base score returned by VULNERABILITY_TRIAGE_GENERAL under its live typed contract.
+    sentiment:
+      type: string
+      enum: [Positive, Negative, Neutral, Mixed]
+      description: SENTIMENT_ANALYSIS_GENERAL classification.
+    score:
+      type: number
+      minimum: -1
+      maximum: 1
+      description: SENTIMENT_ANALYSIS_GENERAL signed score, calculated as positive class score minus negative class score.
+    reason:
+      type: string
+      description: SENTIMENT_ANALYSIS_GENERAL short explanation based on returned classifier scores.
 
 semantics:
   signal_mapping:
@@ -140,6 +188,7 @@ semantics:
     - RESEARCH_QUERY
     - RESEARCH_SYNTHESIS
     - NEWS_HEADLINES
+    - SENTIMENT_ANALYSIS_GENERAL
     - ACADEMIC_SEARCH
     - CONTENT_EXTRACTION
     - CONTENT_VERIFICATION
@@ -154,14 +203,15 @@ semantics:
     - EMAIL_SECURITY
     - MALWARE_DETECTION
     - CVE_LOOKUP
+    - CVE_LOOKUP_CVSS
     - SSL_VERIFICATION
     - DNS_RECORD_LOOKUP
     - CODE_REVIEW
     - URL_SAFE
     - THREAT_IP_REPUTATION
-    - THREAT_INTELLIGENCE
     - PLAGIARISM_DETECTION
     - SECURITY_REVIEW
     - REGRESSION_VERIFY
     - CODE_PATCH_VERIFY
     - VULNERABILITY_TRIAGE
+    - VULNERABILITY_TRIAGE_GENERAL

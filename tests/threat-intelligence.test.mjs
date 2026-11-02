@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lookupThreatIntelligence } from "../dist/intents/threat-intelligence.js";
+import { alienVaultOtxLookup, lookupThreatIntelligence } from "../dist/intents/threat-intelligence.js";
 
 test("THREAT_INTELLIGENCE returns OTX pulse evidence for a valid indicator", async () => {
   const result = await lookupThreatIntelligence(
@@ -23,6 +23,27 @@ test("THREAT_INTELLIGENCE validates indicator types and abstains without a provi
   assert.equal(invalid.verdict, "rejected");
   assert.equal(unconfigured.verdict, "insufficient_evidence");
   assert.equal(unconfigured.confidence, 0);
+});
+
+test("OTX maps canonical CVE, IPv6 and file-hash indicator types to documented path slugs", async () => {
+  const urls = [];
+  const fetchImpl = async url => {
+    urls.push(String(url));
+    return Response.json({ pulse_info: { count: 0, pulses: [] } });
+  };
+  await alienVaultOtxLookup("CVE-2024-12345", "cve", "test-token", fetchImpl);
+  await alienVaultOtxLookup("2001:db8::1", "ip", "test-token", fetchImpl);
+  await alienVaultOtxLookup("a".repeat(40), "sha1", "test-token", fetchImpl);
+  assert.match(urls[0], /\/indicators\/cve\/CVE-2024-12345\/general$/);
+  assert.match(urls[1], /\/indicators\/IPv6\/2001%3Adb8%3A%3A1\/general$/);
+  assert.match(urls[2], /\/indicators\/file\/a{40}\/general$/);
+});
+
+test("OTX treats a malformed HTTP 200 envelope as an error instead of an empty result", async () => {
+  await assert.rejects(
+    alienVaultOtxLookup("example.com", "domain", "test-token", async () => Response.json({})),
+    /returned an invalid response/
+  );
 });
 
 

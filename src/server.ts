@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { createIntentRouter, readJsonBody, requestToIntentRequest, sendJson } from "./api.js";
+import { createIntentRouter, IntentRequestRejectedError, readJsonBody, requestToIntentRequest, sendJson } from "./api.js";
 import { loadConfig } from "./config.js";
 import { VERITY_INTENTS } from "./intents/catalogue.js";
 import { INTENT_HANDLERS } from "./intent-handlers.js";
@@ -73,6 +73,10 @@ const server = createServer(async (request, response) => {
 
       sendJson(response, 200, result);
     } catch (error) {
+      if (error instanceof IntentRequestRejectedError) {
+        sendJson(response, 422, { error: "request_rejected", message: error.message });
+        return;
+      }
       if (error instanceof SyntaxError) {
         sendJson(response, 400, {
           error: "invalid_json",
