@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 const baseUrl = process.argv[2] ?? "https://telegraph-verity-intelligence-api.onrender.com";
-const expectedCount = Number(process.env.VERITY_EXPECTED_INTENT_COUNT ?? 29);
+// This catalogue is intentionally the local runtime inventory, not the
+// separately registered canonical-intent list. Keep the default aligned with
+// src/intents/catalogue.ts; allow CI to override it during staged rollouts.
+const expectedCount = Number(process.env.VERITY_EXPECTED_INTENT_COUNT ?? 39);
 if (!Number.isSafeInteger(expectedCount) || expectedCount < 1) {
   throw new Error("VERITY_EXPECTED_INTENT_COUNT must be a positive integer.");
 }
