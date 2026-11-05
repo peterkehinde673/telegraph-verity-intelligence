@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { VERITY_INTENTS } from "../dist/intents/catalogue.js";
+import { TELEGRAPH_CANONICAL_NAME } from "../dist/intents/canonical-name.js";
 
 function listFrom(text, pattern) {
   const match = text.match(pattern);
@@ -48,6 +49,6 @@ test("canonical evaluation intents are declared consistently while original mani
   }
 
   const candidate = await readFile("miner-integrate-candidate.yaml", "utf8");
-  const candidateExpected = VERITY_INTENTS.filter(intent => !["THREAT_INTELLIGENCE", "THREAT_INTELLIGENCE_INDICATOR"].includes(intent));
-  for (const list of manifestIntentLists(candidate)) assert.deepEqual(list, candidateExpected);
+  const candidateExpected = [...new Set(Object.values(TELEGRAPH_CANONICAL_NAME))].sort();
+  for (const list of manifestIntentLists(candidate)) assert.deepEqual([...list].sort(), candidateExpected);
 });

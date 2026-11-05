@@ -58,7 +58,7 @@ export async function crossrefSearch(query: string) {
     }> };
   };
 
-  return (data.message?.items ?? []).map((item) => {
+  const results = (data.message?.items ?? []).map((item) => {
     const date = item.published?.["date-parts"]?.[0];
     const year = date?.[0];
     const month = date?.[1] ?? 1;
@@ -75,6 +75,12 @@ export async function crossrefSearch(query: string) {
       source_type: "crossref"
     };
   }).filter((item) => item.url);
+  const total = (data.message as { "total-results"?: unknown } | undefined)?.["total-results"];
+  Object.defineProperty(results, "total_matches", {
+    value: typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : results.length,
+    enumerable: false
+  });
+  return results;
 }
 
 function xmlEntities(value: string): string {

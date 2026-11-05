@@ -32,8 +32,10 @@ endpoints:
     description: >
       Handles the manifest-declared Verity Intelligence intents through a unified JSON request
       endpoint and returns a normalized response with verdict, confidence,
-      answer, evidence, uncertainty, and retrieval timestamp.
-    intents: [FACT_CHECK, RESEARCH_QUERY, RESEARCH_SYNTHESIS, NEWS_HEADLINES, NEWS_SEARCH, WEB_SEARCH, TWITTER_SEARCH, SENTIMENT_ANALYSIS, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY, SLA_COMPLIANCE, ACADEMIC_SEARCH, CONTENT_EXTRACTION, CONTENT_VERIFICATION, TEXT_AUTHENTICITY_CHECK, AI_TEXT_DETECTION, DEEPFAKE_DETECTION, MEDIA_AUTHENTICITY_CHECK, IMAGE_VERIFICATION, VIDEO_VERIFICATION, CONTENT_MODERATION, URL_SCAN, EMAIL_SECURITY, MALWARE_DETECTION, CVE_LOOKUP, CVE_LOOKUP_CVSS, SSL_VERIFICATION, DNS_RECORD_LOOKUP, CODE_REVIEW, URL_SAFE, THREAT_IP_REPUTATION, PLAGIARISM_DETECTION, SECURITY_REVIEW, REGRESSION_VERIFY, CODE_PATCH_VERIFY, VULNERABILITY_TRIAGE, VULNERABILITY_TRIAGE_GENERAL]
+      answer, evidence, uncertainty, and retrieval timestamp. Evidence gaps return an
+      explicit insufficient_evidence envelope when possible; invalid requests that cannot
+      be processed return HTTP 422 with an error and message.
+    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, SLA_COMPLIANCE_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, AI_TEXT_DETECTION_GENERAL, DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, MALWARE_DETECTION_HASH, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_IP_REPUTATION_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
     content_type: application/json
     params:
       body:
@@ -41,24 +43,157 @@ endpoints:
           - name: intent
             type: string
             intents: ["*"]
-            description: Canonical Telegraph Intent name.
+            description: One of the exact canonical intents declared for this endpoint.
+          - name: claim
+            type: string
+            intents: [FACT_CHECK_GENERAL]
+            description: Claim to check against published fact-check evidence.
+          - name: question
+            type: string
+            intents: [RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL]
+            description: Research question to answer from attributable sources.
+          - name: topic
+            type: string
+            intents: [NEWS_HEADLINES_GENERAL]
+            description: News topic for headline retrieval.
+          - name: query
+            type: string
+            intents: [NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, ACADEMIC_SEARCH_GENERAL]
+            description: Search query for the selected search intent.
+          - name: text
+            type: string
+            intents: [SENTIMENT_ANALYSIS_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, AI_TEXT_DETECTION_GENERAL, CONTENT_MODERATION_GENERAL, PLAGIARISM_DETECTION_GENERAL]
+            description: Text analyzed by the selected intent. PLAGIARISM_DETECTION_GENERAL also requires comparison_documents.
+          - name: address
+            type: string
+            intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
+            description: Ethereum address whose balance is queried at the requested block.
+          - name: block
+            type: integer
+            intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
+            description: Non-negative Ethereum mainnet block number at which to read the balance.
+          - name: service
+            type: string
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Service identifier. Historical monitoring source and SLA target are not yet configured; the miner reports unavailable rather than inventing metrics.
+          - name: period
+            type: string
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Requested historical time period for SLA assessment.
+          - name: content
+            type: string
+            intents: [CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL]
+            description: URL or supplied text to extract from, or content to verify, according to the selected intent.
+          - name: fields
+            type: string
+            intents: [CONTENT_EXTRACTION_GENERAL]
+            description: Explicit field labels to extract from supplied content.
+          - name: media_url
+            type: string
+            intents: [DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL]
+            description: Public media URL to submit to the configured verifier.
+          - name: image_url
+            type: string
+            intents: [IMAGE_VERIFICATION_GENERAL]
+            description: Public image URL to submit to the configured verifier.
+          - name: video_url
+            type: string
+            intents: [VIDEO_VERIFICATION_GENERAL]
+            description: Public video URL to submit to the configured verifier.
+          - name: url
+            type: string
+            intents: [URL_SCAN_VERDICT, URL_SAFE_GENERAL]
+            description: HTTP(S) URL to check against the configured reputation feed. No-match is inconclusive, not proof of safety.
+          - name: domain
+            type: string
+            intents: [EMAIL_SECURITY_GENERAL]
+            description: Domain whose requested DNS record is looked up.
+          - name: record_type
+            type: string
+            intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+            description: DNS record type. Email security supports A, AAAA, CAA, CNAME, HTTPS, MX, NS, PTR, SOA, SRV, TLSA, and TXT; DNS record lookup accepts A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV, or PTR.
+            accepted_fields:
+              - value: A
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: IPv4 address record.
+              - value: AAAA
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: IPv6 address record.
+              - value: CAA
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Certificate authority authorization record.
+              - value: CNAME
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Canonical name record.
+              - value: HTTPS
+                intents: [EMAIL_SECURITY_GENERAL]
+                description: HTTPS service binding record.
+              - value: MX
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Mail exchange record.
+              - value: NS
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Name server record.
+              - value: PTR
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Pointer record.
+              - value: SOA
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Start of authority record.
+              - value: SRV
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Service location record.
+              - value: TLSA
+                intents: [EMAIL_SECURITY_GENERAL]
+                description: TLS association record.
+              - value: TXT
+                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
+                description: Text record.
+          - name: indicator
+            type: string
+            intents: [MALWARE_DETECTION_HASH, THREAT_INTELLIGENCE_INDICATOR]
+            description: File hash for malware lookup, or IP/domain/URL/CVE/hash indicator for threat intelligence. A no-match is inconclusive.
+          - name: cve_id
+            type: string
+            intents: [CVE_LOOKUP_CVSS, VULNERABILITY_TRIAGE_GENERAL]
+            description: CVE identifier whose published CVSS score is requested.
+          - name: host
+            type: string
+            intents: [SSL_VERIFICATION_CERT]
+            description: Hostname to validate over TLS.
+          - name: name
+            type: string
+            intents: [DNS_RECORD_LOOKUP_GENERAL]
+            description: DNS name to query.
+          - name: code
+            type: string
+            intents: [CODE_REVIEW_GENERAL]
+            description: Source code or diff to review with the local static rules.
+          - name: ip_address
+            type: string
+            intents: [THREAT_IP_REPUTATION_GENERAL]
+            description: IPv4 or IPv6 address to query against the configured IP reputation source.
+          - name: comparison_documents
+            type: array
+            intents: [PLAGIARISM_DETECTION_GENERAL]
+            description: Supplied reference documents, each containing text and optional title, URL, and source ID. This is not a web-wide search.
+          - name: target
+            type: string
+            intents: [SECURITY_REVIEW_GENERAL]
+            description: Source or configuration text to inspect; remote URLs and repository identifiers are not fetched.
+          - name: change
+            type: string
+            intents: [REGRESSION_VERIFY_GENERAL]
+            description: Change reference. A historical test baseline is not available, so regression attribution may be reported unavailable.
+          - name: patch
+            type: string
+            intents: [CODE_PATCH_VERIFY_GENERAL]
+            description: GitHub owner/repository at commit SHA, or public GitHub commit URL; reports available check runs.
         optional:
           - name: input
             type: object
             intents: ["*"]
-            description: Project-style nested input for legacy calls; canonical named fields may instead be sent at the body root.
-          - name: indicator
-            type: string
-            intents: [MALWARE_DETECTION]
-            description: MD5, SHA-1, or SHA-256 file hash for malware reputation lookup.
-          - name: cve_id
-            type: string
-            intents: [CVE_LOOKUP_CVSS, VULNERABILITY_TRIAGE_GENERAL]
-            description: CVE identifier whose CVSS v3 or v3.1 score is requested.
-          - name: text
-            type: string
-            intents: [SENTIMENT_ANALYSIS_GENERAL]
-            description: English text to classify for sentiment.
+            description: Legacy nested form of the intent-specific body parameters documented above.
 
 input_schema:
   type: object
@@ -68,55 +203,136 @@ input_schema:
     intent:
       type: string
       enum:
-        - FACT_CHECK
-        - RESEARCH_QUERY
-        - RESEARCH_SYNTHESIS
-        - NEWS_HEADLINES
-        - NEWS_SEARCH
-        - WEB_SEARCH
-        - TWITTER_SEARCH
-        - SENTIMENT_ANALYSIS
+        - FACT_CHECK_GENERAL
+        - RESEARCH_QUERY_GENERAL
+        - RESEARCH_SYNTHESIS_GENERAL
+        - NEWS_HEADLINES_GENERAL
+        - NEWS_SEARCH_GENERAL
+        - WEB_SEARCH_GENERAL
+        - TWITTER_SEARCH_GENERAL
         - SENTIMENT_ANALYSIS_GENERAL
-        - ONCHAIN_METRIC_VERIFY
-        - SLA_COMPLIANCE
-        - ACADEMIC_SEARCH
-        - CONTENT_EXTRACTION
-        - CONTENT_VERIFICATION
-        - TEXT_AUTHENTICITY_CHECK
-        - AI_TEXT_DETECTION
-        - DEEPFAKE_DETECTION
-        - MEDIA_AUTHENTICITY_CHECK
-        - IMAGE_VERIFICATION
-        - VIDEO_VERIFICATION
-        - CONTENT_MODERATION
-        - URL_SCAN
-        - EMAIL_SECURITY
-        - MALWARE_DETECTION
-        - CVE_LOOKUP
+        - ONCHAIN_METRIC_VERIFY_GENERAL
+        - SLA_COMPLIANCE_GENERAL
+        - ACADEMIC_SEARCH_GENERAL
+        - CONTENT_EXTRACTION_GENERAL
+        - CONTENT_VERIFICATION_GENERAL
+        - TEXT_AUTHENTICITY_CHECK_GENERAL
+        - AI_TEXT_DETECTION_GENERAL
+        - DEEPFAKE_DETECTION_GENERAL
+        - MEDIA_AUTHENTICITY_CHECK_GENERAL
+        - IMAGE_VERIFICATION_GENERAL
+        - VIDEO_VERIFICATION_GENERAL
+        - CONTENT_MODERATION_GENERAL
+        - URL_SCAN_VERDICT
+        - EMAIL_SECURITY_GENERAL
+        - MALWARE_DETECTION_HASH
         - CVE_LOOKUP_CVSS
-        - SSL_VERIFICATION
-        - DNS_RECORD_LOOKUP
-        - CODE_REVIEW
-        - URL_SAFE
-        - THREAT_IP_REPUTATION
-        - PLAGIARISM_DETECTION
-        - SECURITY_REVIEW
-        - REGRESSION_VERIFY
-        - CODE_PATCH_VERIFY
-        - VULNERABILITY_TRIAGE
+        - SSL_VERIFICATION_CERT
+        - DNS_RECORD_LOOKUP_GENERAL
+        - CODE_REVIEW_GENERAL
+        - URL_SAFE_GENERAL
+        - THREAT_IP_REPUTATION_GENERAL
+        - THREAT_INTELLIGENCE_INDICATOR
+        - PLAGIARISM_DETECTION_GENERAL
+        - SECURITY_REVIEW_GENERAL
+        - REGRESSION_VERIFY_GENERAL
+        - CODE_PATCH_VERIFY_GENERAL
         - VULNERABILITY_TRIAGE_GENERAL
     input:
       type: object
-      description: Intent-specific structured input. For MALWARE_DETECTION, provide an MD5, SHA-1, or SHA-256 file hash. The local THREAT_INTELLIGENCE_INDICATOR handler remains implemented but is intentionally not advertised because OTX results do not establish the required malicious boolean. For CVE_LOOKUP_CVSS and VULNERABILITY_TRIAGE_GENERAL, provide cve_id; the latter follows its live typed contract and returns CVSS v3.1 base score. For SENTIMENT_ANALYSIS_GENERAL, provide English text. Legacy URL_SAFE uses url; THREAT_IP_REPUTATION uses ip or ip_address; the unadvertised legacy THREAT_INTELLIGENCE handler accepts indicator and optional indicator_type; PLAGIARISM_DETECTION uses text and comparison_documents; SECURITY_REVIEW uses code or configuration; REGRESSION_VERIFY uses base_url and checks against an allowlisted HTTPS host; CODE_PATCH_VERIFY uses repository in owner/repo format and commit_sha; VULNERABILITY_TRIAGE uses findings with CVSS/severity, exploitation status, and asset context.
-    indicator:
+      description: Optional legacy nested form of the intent-specific fields. Canonical requests should use the named root-level properties documented below. Required fields depend on the selected intent and are declared in endpoint params.
+    claim:
       type: string
-      description: Root-level input for MALWARE_DETECTION hash lookups; nested input.indicator remains available to internal legacy threat-intelligence handler code, which is not advertised by this manifest.
-    cve_id:
+      description: FACT_CHECK_GENERAL claim.
+    question:
       type: string
-      description: Root-level canonical parameter for CVE_LOOKUP_CVSS and VULNERABILITY_TRIAGE_GENERAL; alternatively nested under input.
+      description: Research question for RESEARCH_QUERY_GENERAL or RESEARCH_SYNTHESIS_GENERAL.
+    topic:
+      type: string
+      description: NEWS_HEADLINES_GENERAL topic.
+    query:
+      type: string
+      description: Search query for news, web, X, or academic search intents.
     text:
       type: string
-      description: Root-level canonical parameter for SENTIMENT_ANALYSIS_GENERAL; alternatively nested under input.
+      description: Text analyzed by sentiment, authenticity, AI detection, moderation, or plagiarism intents.
+    address:
+      type: string
+      pattern: "^0x[0-9a-fA-F]{40}$"
+      description: ONCHAIN_METRIC_VERIFY_GENERAL Ethereum address.
+    block:
+      type: integer
+      minimum: 0
+      description: ONCHAIN_METRIC_VERIFY_GENERAL Ethereum mainnet block.
+    service:
+      type: string
+      description: SLA_COMPLIANCE_GENERAL service identifier.
+    period:
+      type: string
+      description: SLA_COMPLIANCE_GENERAL historical time period.
+    content:
+      type: string
+      description: Content or URL for content extraction, or text for content verification.
+    fields:
+      type: string
+      description: CONTENT_EXTRACTION_GENERAL requested literal field labels.
+    media_url:
+      type: string
+      format: uri
+    image_url:
+      type: string
+      format: uri
+    video_url:
+      type: string
+      format: uri
+    url:
+      type: string
+      format: uri
+      description: URL_SCAN_VERDICT or URL_SAFE_GENERAL target. A feed no-match is inconclusive.
+    domain:
+      type: string
+      description: EMAIL_SECURITY_GENERAL DNS domain.
+    record_type:
+      type: string
+      description: DNS record type for email-security or DNS-record lookup.
+    indicator:
+      type: string
+      description: Malware hash or threat-intelligence indicator.
+    cve_id:
+      type: string
+      description: CVE_LOOKUP_CVSS or VULNERABILITY_TRIAGE_GENERAL identifier.
+    host:
+      type: string
+      description: SSL_VERIFICATION_CERT hostname.
+    name:
+      type: string
+      description: DNS_RECORD_LOOKUP_GENERAL name.
+    code:
+      type: string
+      description: CODE_REVIEW_GENERAL source code or diff.
+    ip_address:
+      type: string
+      description: THREAT_IP_REPUTATION_GENERAL IPv4 or IPv6 address.
+    comparison_documents:
+      type: array
+      items:
+        type: object
+        required: [text]
+        properties:
+          text: { type: string }
+          title: { type: string }
+          url: { type: string, format: uri }
+          source_id: { type: string }
+      description: Supplied reference corpus for PLAGIARISM_DETECTION_GENERAL; not an internet search.
+    target:
+      type: string
+      description: SECURITY_REVIEW_GENERAL source or configuration text.
+    change:
+      type: string
+      description: REGRESSION_VERIFY_GENERAL change reference.
+    patch:
+      type: string
+      description: CODE_PATCH_VERIFY_GENERAL GitHub commit reference.
 
 output_schema:
   type: object
@@ -141,7 +357,7 @@ output_schema:
       maximum: 1
       description: Confidence score from 0 to 1.
     answer:
-      description: Intent-specific normalized answer payload.
+      description: Intent-specific normalized result. On successful canonical responses, named answer fields are mirrored at the response root when they do not collide with the standard envelope. Explicit insufficient_evidence responses may omit the scored field and provide an uncertainty explanation instead.
       type:
         - object
         - array
@@ -158,9 +374,127 @@ output_schema:
     retrieved_at:
       type: string
       description: Timestamp indicating when information was retrieved or generated.
+    query:
+      type: string
+    topic:
+      type: string
+    source_count:
+      type: integer
+      minimum: 0
+    result_count:
+      type: integer
+      minimum: 0
+    sources:
+      type: array
+      items: { type: string }
+    brief:
+      type: string
+      maxLength: 80
+    headlines:
+      type: array
+      items: { type: string }
+    urls:
+      type: array
+      items: { type: string }
+    window:
+      type: string
+    top_headline:
+      type: string
+    posts:
+      type: array
+      items: { type: string }
+    authors:
+      type: array
+      items: { type: string }
+    paper_titles:
+      type: array
+      items: { type: string }
+    dois:
+      type: array
+      items: { type: string }
+    total_matches:
+      type: integer
+      minimum: 0
+    claim:
+      type: string
+    reasoning:
+      type: string
+    canonical_verdict:
+      type: string
+    findings:
+      type: array
+    issues:
+      type: array
+    vulnerability_count:
+      type: integer
+      minimum: 0
+    summary:
+      type: string
+    title:
+      type: string
+    content:
+      type: string
+    url:
+      type: string
+    entities:
+      type: array
+    reasons:
+      type: array
+      items: { type: string }
+    ai_likelihood:
+      type: number
+      minimum: 0
+      maximum: 1
+    cues:
+      type: array
+      items: { type: string }
+    flagged:
+      type: boolean
+    categories:
+      type: array
+      items: { type: string }
+    detections:
+      type: integer
+      minimum: 0
+    balance_gwei:
+      type: number
+      minimum: 0
+      description: ONCHAIN_METRIC_VERIFY_GENERAL balance at the requested block, expressed in Gwei.
+    address:
+      type: string
+    block:
+      type: string
+      description: Ethereum block number used for the pinned balance query.
+    chain:
+      type: string
+    published:
+      type: string
+    references:
+      type: array
+      items: { type: string }
+    passed:
+      type: boolean
+    commit:
+      type: string
+    pipeline:
+      type: string
+    conclusion:
+      type: string
     malicious:
       type: boolean
-      description: Reserved for the retained local THREAT_INTELLIGENCE_INDICATOR handler, which is intentionally not advertised by this manifest.
+      description: Emitted only for an attributable positive hash/threat finding. Feed no-match or unavailable results return an inconclusive response without converting absence of evidence into malicious=false.
+    certificate_valid:
+      type: boolean
+      description: SSL_VERIFICATION_CERT result after certificate validation.
+    has_record:
+      type: boolean
+      description: DNS_RECORD_LOOKUP_GENERAL result from a completed DNS lookup.
+    lookup_ok:
+      type: boolean
+      description: EMAIL_SECURITY_GENERAL DNS lookup result.
+    safe:
+      type: boolean
+      description: URL_SCAN_VERDICT result based on the configured Google Safe Browsing feed; a no-match is scoped to that feed.
     cvss_score:
       type: number
       minimum: 0
@@ -171,6 +505,9 @@ output_schema:
       minimum: 0
       maximum: 10
       description: CVSS v3.1 base score returned by VULNERABILITY_TRIAGE_GENERAL under its live typed contract.
+    severity:
+      type: string
+      enum: [NONE, LOW, MEDIUM, HIGH, CRITICAL]
     sentiment:
       type: string
       enum: [Positive, Negative, Neutral, Mixed]
@@ -189,40 +526,38 @@ semantics:
     confidence_field: confidence
     label_field: verdict
   supported_intents:
-    - FACT_CHECK
-    - RESEARCH_QUERY
-    - RESEARCH_SYNTHESIS
-    - NEWS_HEADLINES
-    - NEWS_SEARCH
-    - WEB_SEARCH
-    - TWITTER_SEARCH
-    - SENTIMENT_ANALYSIS
+    - FACT_CHECK_GENERAL
+    - RESEARCH_QUERY_GENERAL
+    - RESEARCH_SYNTHESIS_GENERAL
+    - NEWS_HEADLINES_GENERAL
+    - NEWS_SEARCH_GENERAL
+    - WEB_SEARCH_GENERAL
+    - TWITTER_SEARCH_GENERAL
     - SENTIMENT_ANALYSIS_GENERAL
-    - ONCHAIN_METRIC_VERIFY
-    - SLA_COMPLIANCE
-    - ACADEMIC_SEARCH
-    - CONTENT_EXTRACTION
-    - CONTENT_VERIFICATION
-    - TEXT_AUTHENTICITY_CHECK
-    - AI_TEXT_DETECTION
-    - DEEPFAKE_DETECTION
-    - MEDIA_AUTHENTICITY_CHECK
-    - IMAGE_VERIFICATION
-    - VIDEO_VERIFICATION
-    - CONTENT_MODERATION
-    - URL_SCAN
-    - EMAIL_SECURITY
-    - MALWARE_DETECTION
-    - CVE_LOOKUP
+    - ONCHAIN_METRIC_VERIFY_GENERAL
+    - SLA_COMPLIANCE_GENERAL
+    - ACADEMIC_SEARCH_GENERAL
+    - CONTENT_EXTRACTION_GENERAL
+    - CONTENT_VERIFICATION_GENERAL
+    - TEXT_AUTHENTICITY_CHECK_GENERAL
+    - AI_TEXT_DETECTION_GENERAL
+    - DEEPFAKE_DETECTION_GENERAL
+    - MEDIA_AUTHENTICITY_CHECK_GENERAL
+    - IMAGE_VERIFICATION_GENERAL
+    - VIDEO_VERIFICATION_GENERAL
+    - CONTENT_MODERATION_GENERAL
+    - URL_SCAN_VERDICT
+    - EMAIL_SECURITY_GENERAL
+    - MALWARE_DETECTION_HASH
     - CVE_LOOKUP_CVSS
-    - SSL_VERIFICATION
-    - DNS_RECORD_LOOKUP
-    - CODE_REVIEW
-    - URL_SAFE
-    - THREAT_IP_REPUTATION
-    - PLAGIARISM_DETECTION
-    - SECURITY_REVIEW
-    - REGRESSION_VERIFY
-    - CODE_PATCH_VERIFY
-    - VULNERABILITY_TRIAGE
+    - SSL_VERIFICATION_CERT
+    - DNS_RECORD_LOOKUP_GENERAL
+    - CODE_REVIEW_GENERAL
+    - URL_SAFE_GENERAL
+    - THREAT_IP_REPUTATION_GENERAL
+    - THREAT_INTELLIGENCE_INDICATOR
+    - PLAGIARISM_DETECTION_GENERAL
+    - SECURITY_REVIEW_GENERAL
+    - REGRESSION_VERIFY_GENERAL
+    - CODE_PATCH_VERIFY_GENERAL
     - VULNERABILITY_TRIAGE_GENERAL

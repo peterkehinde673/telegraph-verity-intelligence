@@ -35,7 +35,6 @@ test("the HTTP endpoint rejects canonical requests when evidence is unavailable"
     }
     assert.equal(ready, true);
     const expected = [
-      { intent: "THREAT_INTELLIGENCE_INDICATOR", indicator: "example.com" },
       { intent: "VULNERABILITY_TRIAGE_GENERAL", cve_id: "bad" },
       { intent: "CVE_LOOKUP_CVSS", cve_id: "bad" },
       { intent: "SENTIMENT_ANALYSIS_GENERAL", text: "A valid test sentence." }
@@ -55,6 +54,16 @@ test("the HTTP endpoint rejects canonical requests when evidence is unavailable"
       assert.equal(typeof payload.message, "string");
       assert.equal(Object.hasOwn(payload, "answer"), false);
     }
+    const threatResponse = await fetch(`http://127.0.0.1:${port}/v1/intent`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ intent: "THREAT_INTELLIGENCE_INDICATOR", indicator: "example.com" })
+    });
+    assert.equal(threatResponse.status, 200);
+    const threatPayload = await threatResponse.json();
+    assert.equal(threatPayload.verdict, "insufficient_evidence");
+    assert.equal(threatPayload.answer.assessment, "inconclusive");
+    assert.equal(Object.hasOwn(threatPayload, "malicious"), false);
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise(resolve => child.once("exit", resolve));

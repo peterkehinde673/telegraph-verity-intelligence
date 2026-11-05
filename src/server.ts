@@ -4,6 +4,7 @@ import { loadConfig } from "./config.js";
 import { VERITY_INTENTS } from "./intents/catalogue.js";
 import { INTENT_HANDLERS } from "./intent-handlers.js";
 import { validateVerityResponse } from "./contracts/verity-response.js";
+import { isTelegraphIntent } from "./intents/canonical-routing.js";
 
 const config = loadConfig();
 
@@ -41,7 +42,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      if (!(VERITY_INTENTS as readonly string[]).includes(intentRequest.intent)) {
+      if (!isTelegraphIntent(intentRequest.intent)) {
         sendJson(response, 404, {
           error: "unsupported_intent",
           message: "The requested Intent is not supported by Verity."

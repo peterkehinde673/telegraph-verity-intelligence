@@ -9,7 +9,9 @@ const nvdRecord = (metrics = {}) => ({
   totalResults: 1,
   vulnerabilities: [{ cve: {
     id: "CVE-2024-12345",
+    published: "2024-01-01T00:00:00.000",
     descriptions: [{ lang: "en", value: "A reproducible test vulnerability." }],
+    references: [{ url: "https://nvd.nist.gov/vuln/detail/CVE-2024-12345" }],
     metrics
   } }]
 });
@@ -17,7 +19,7 @@ const nvdRecord = (metrics = {}) => ({
 const metric = baseScore => [{ cvssData: { baseScore, baseSeverity: "HIGH", vectorString: "CVSS:3.1/test" } }];
 const score = (label, value) => ({ label, score: value });
 
-test("canonical handlers dispatch and preserve legacy names; TII pulse matches do not assert maliciousness", async () => {
+test("canonical handlers dispatch and preserve legacy names; TII pulse matches remain inconclusive", async () => {
   const handlers = createIntentHandlers({
     THREAT_INTELLIGENCE: { lookupImpl: async () => ({ pulse_count: 1, pulses: [{ name: "Known report", tags: [] }] }) },
     SENTIMENT_ANALYSIS: { classifyImpl: async () => [score("positive", 0.8), score("neutral", 0.1), score("negative", 0.1)] },
@@ -42,7 +44,11 @@ test("canonical handlers dispatch and preserve legacy names; TII pulse matches d
   const tii = createIntentHandlers({
     THREAT_INTELLIGENCE: { lookupImpl: async () => ({ pulse_count: 1, pulses: [{ name: "Context only", tags: [] }] }) }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  await assert.rejects(tii({ indicator: "203.0.113.9" }), /do not establish a reliable malicious classification/i);
+  const tiiResult = await tii({ indicator: "203.0.113.9" });
+  assert.equal(tiiResult.verdict, "insufficient_evidence");
+  assert.equal(tiiResult.answer.assessment, "inconclusive");
+  assert.equal(Object.hasOwn(tiiResult.answer, "malicious"), false);
+  assert.deepEqual(validateVerityResponse(tiiResult, "THREAT_INTELLIGENCE_INDICATOR"), []);
 });
 
 test("canonical CVE and vulnerability handlers return the requested v3.1 score without changing legacy CVE output", async () => {
@@ -97,7 +103,7 @@ test("canonical sentiment rejects invalid text and abstains on malformed provide
   }).SENTIMENT_ANALYSIS_GENERAL({ text: "A test sentence." }), /returned invalid output/i);
 });
 
-test("canonical threat indicator infers supported types and abstains for actor attribution or no feed", async () => {
+test("canonical threat indicator returns explicit inconclusive evidence for no match and no feed", async () => {
   const observed = [];
   const handler = createIntentHandlers({
     THREAT_INTELLIGENCE: { lookupImpl: async (indicator, type) => {
@@ -105,21 +111,24 @@ test("canonical threat indicator infers supported types and abstains for actor a
       return { pulse_count: 0, pulses: [] };
     } }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  const noMatchMessage = /absence from this feed does not establish a benign classification/i;
-  await assert.rejects(handler({ indicator: "Example.COM" }), noMatchMessage);
-  await assert.rejects(handler({ indicator: "cve-2024-12345" }), noMatchMessage);
-  await assert.rejects(handler({ indicator: "a".repeat(40) }), noMatchMessage);
-  assert.deepEqual(observed, [["example.com", "domain"], ["CVE-2024-12345", "cve"], ["a".repeat(40), "sha1"]]);
+  for (const value of ["Example.COM", "cve-2024-12345", "a".repeat(40), "2001:db8::1"]) {
+    const result = await handler({ indicator: value });
+    assert.equal(result.verdict, "insufficient_evidence");
+    assert.equal(result.answer.assessment, "inconclusive");
+    assert.equal(Object.hasOwn(result.answer, "malicious"), false);
+    assert.deepEqual(validateVerityResponse(result, "THREAT_INTELLIGENCE_INDICATOR"), []);
+  }
+  assert.deepEqual(observed, [["example.com", "domain"], ["CVE-2024-12345", "cve"], ["a".repeat(40), "sha1"], ["2001:db8::1", "ip"]]);
   for (const actor of ["APT29", "APT28", "APT41", "APT123"]) {
     await assert.rejects(handler({ indicator: actor }), /actor attribution is not supported/i);
   }
-  await assert.rejects(
-    createIntentHandlers().THREAT_INTELLIGENCE_INDICATOR({ indicator: "example.com" }),
-    /OTX is not configured.*Set OTX_API_KEY/i
-  );
+  const unavailable = await createIntentHandlers().THREAT_INTELLIGENCE_INDICATOR({ indicator: "example.com" });
+  assert.equal(unavailable.verdict, "insufficient_evidence");
+  assert.equal(unavailable.answer.assessment, "inconclusive");
+  assert.match(unavailable.uncertainty[0].message, /not configured/i);
 });
 
-test("canonical threat indicator abstains on malformed OTX HTTP 200 instead of returning malicious=false", async () => {
+test("canonical threat indicator reports unavailable on malformed OTX HTTP 200 instead of returning malicious=false", async () => {
   const handler = createIntentHandlers({
     THREAT_INTELLIGENCE: {
       lookupImpl: (indicator, type) => alienVaultOtxLookup(
@@ -130,5 +139,37 @@ test("canonical threat indicator abstains on malformed OTX HTTP 200 instead of r
       )
     }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  await assert.rejects(handler({ indicator: "example.com" }), /invalid response/i);
+  const result = await handler({ indicator: "example.com" });
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(Object.hasOwn(result.answer, "malicious"), false);
+  assert.match(result.uncertainty[0].message, /invalid response/i);
+});
+
+test("canonical threat indicator emits malicious=true only for attributable URL or exact-hash matches", async () => {
+  const hash = "a".repeat(64);
+  const hashRouter = createIntentRouter(createIntentHandlers({
+    MALWARE_DETECTION: { lookupImpl: async () => [{ source_id: `malwarebazaar:${hash}`, label: "Known malware family" }] }
+  }));
+  const hashMatch = await hashRouter.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: hash } });
+  assert.equal(hashMatch.verdict, "confirmed");
+  assert.equal(hashMatch.answer.malicious, true);
+  assert.equal(hashMatch.answer.source, "MalwareBazaar");
+  assert.deepEqual(validateVerityResponse(hashMatch, "THREAT_INTELLIGENCE_INDICATOR"), []);
+
+  const urlRouter = createIntentRouter(createIntentHandlers({
+    URL_SAFE: { lookupImpl: async () => [{ threat_type: "SOCIAL_ENGINEERING", threat_entry: "https://example.com/" }] }
+  }));
+  const urlMatch = await urlRouter.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: "https://example.com/" } });
+  assert.equal(urlMatch.verdict, "confirmed");
+  assert.equal(urlMatch.answer.malicious, true);
+  assert.equal(urlMatch.answer.source, "Google Safe Browsing");
+  assert.deepEqual(validateVerityResponse(urlMatch, "THREAT_INTELLIGENCE_INDICATOR"), []);
+
+  const noMatchHandler = createIntentHandlers({
+    MALWARE_DETECTION: { lookupImpl: async () => [] }
+  }).THREAT_INTELLIGENCE_INDICATOR;
+  const noMatch = await noMatchHandler({ indicator: hash });
+  assert.equal(noMatch.verdict, "insufficient_evidence");
+  assert.equal(Object.hasOwn(noMatch.answer, "malicious"), false);
+  assert.match(noMatch.answer.summary, /does not establish that the file is benign/i);
 });
