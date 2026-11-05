@@ -112,43 +112,6 @@ endpoints:
             type: string
             intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
             description: DNS record type. Email security supports A, AAAA, CAA, CNAME, HTTPS, MX, NS, PTR, SOA, SRV, TLSA, and TXT; DNS record lookup accepts A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV, or PTR.
-            accepted_fields:
-              - value: A
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: IPv4 address record.
-              - value: AAAA
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: IPv6 address record.
-              - value: CAA
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Certificate authority authorization record.
-              - value: CNAME
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Canonical name record.
-              - value: HTTPS
-                intents: [EMAIL_SECURITY_GENERAL]
-                description: HTTPS service binding record.
-              - value: MX
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Mail exchange record.
-              - value: NS
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Name server record.
-              - value: PTR
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Pointer record.
-              - value: SOA
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Start of authority record.
-              - value: SRV
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Service location record.
-              - value: TLSA
-                intents: [EMAIL_SECURITY_GENERAL]
-                description: TLS association record.
-              - value: TXT
-                intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-                description: Text record.
           - name: indicator
             type: string
             intents: [MALWARE_DETECTION_HASH, THREAT_INTELLIGENCE_INDICATOR]
