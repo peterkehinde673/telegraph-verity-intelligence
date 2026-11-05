@@ -1,6 +1,6 @@
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
-import { ethereumTransactionGasUsed, parseBlockNumber, type EthereumRpcOptions } from "../providers/ethereum-rpc.js";
+import { ethereumBalanceAtBlock, ethereumTransactionGasUsed, parseBlockNumber, type EthereumRpcOptions } from "../providers/ethereum-rpc.js";
 
 const HASH_PATTERN = /^0x[a-fA-F0-9]{64}$/;
 const DECIMAL_PATTERN = /^(?:0|[1-9][0-9]{0,39})$/;
@@ -17,7 +17,49 @@ export interface OnchainMetricAnswer {
 
 export interface OnchainMetricVerifyOptions extends Partial<EthereumRpcOptions> {
   lookupImpl?: (transactionHash: string, blockNumber: bigint) => Promise<Awaited<ReturnType<typeof ethereumTransactionGasUsed>>>;
+  lookupBalanceImpl?: (address: string, blockNumber: bigint) => Promise<Awaited<ReturnType<typeof ethereumBalanceAtBlock>>>;
   now?: () => string;
+}
+
+export async function onchainBalanceVerify(input: unknown, options: OnchainMetricVerifyOptions = {}): Promise<VerityResponse<Record<string, unknown>>> {
+  const value = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+  const address = typeof value.address === "string" ? value.address.trim() : "";
+  const blockValue = typeof value.block === "number" && Number.isSafeInteger(value.block) && value.block >= 0
+    ? String(value.block)
+    : typeof value.block === "string" ? value.block.trim() : "";
+  const blockNumber = parseBlockNumber(blockValue);
+  const retrievedAt = options.now?.() ?? new Date().toISOString();
+  const unavailable = (code: string, message: string): VerityResponse<Record<string, unknown>> => ({
+    intent: "ONCHAIN_METRIC_VERIFY", verdict: "insufficient_evidence", confidence: 0,
+    answer: { balance_gwei: null, address, block: blockValue, chain: "ethereum-mainnet" }, evidence: [],
+    uncertainty: [{ code, message }], retrieved_at: retrievedAt
+  });
+  if (!/^0x[a-fA-F0-9]{40}$/.test(address) || blockNumber === null) {
+    return { intent: "ONCHAIN_METRIC_VERIFY", verdict: "rejected", confidence: 1,
+      answer: { balance_gwei: null, address, block: blockValue, chain: "ethereum-mainnet" }, evidence: [],
+      uncertainty: [{ code: "invalid_balance_request", message: "Provide a valid Ethereum wallet address and a non-negative integer Ethereum mainnet block number." }], retrieved_at: retrievedAt };
+  }
+  if (!options.lookupBalanceImpl && !options.rpcUrl?.trim()) return unavailable("ethereum_rpc_unconfigured", "An Ethereum mainnet JSON-RPC endpoint is required for this lookup.");
+  try {
+    const result = options.lookupBalanceImpl
+      ? await options.lookupBalanceImpl(address, blockNumber)
+      : await ethereumBalanceAtBlock(address, blockNumber, { rpcUrl: options.rpcUrl! });
+    const balanceWei = BigInt(result.balance_wei);
+    // The canonical response is a decimal number in Gwei with six fractional places.
+    const balanceGwei = Number((balanceWei / 1000n).toString()) / 1_000_000;
+    const answer = { balance_gwei: balanceGwei, address: result.address, block: result.block_number, chain: "ethereum-mainnet" };
+    const evidence = normalizeEvidence({
+      source_id: `ethereum-mainnet:balance:${result.address}:${result.block_number}`,
+      source_type: "ethereum-json-rpc",
+      title: `Ethereum mainnet balance at block ${result.block_number}`,
+      excerpt: `${result.address} had ${balanceGwei} Gwei at Ethereum mainnet block ${result.block_number}. RPC node: ${result.rpc_host}.`,
+      retrieved_at: retrievedAt
+    });
+    return { intent: "ONCHAIN_METRIC_VERIFY", verdict: "confirmed", confidence: 1, answer, evidence: [evidence],
+      uncertainty: [{ code: "single_rpc_source", message: "The balance reflects one configured Ethereum RPC node; it is not independently cross-checked against another node or a light client." }], retrieved_at: retrievedAt };
+  } catch {
+    return unavailable("ethereum_rpc_failed", "The configured Ethereum RPC endpoint could not return a valid mainnet balance at the requested block.");
+  }
 }
 
 function emptyAnswer(transactionHash = "", blockNumber = "", expected: string | null = null): OnchainMetricAnswer {

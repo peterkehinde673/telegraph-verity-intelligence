@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { onchainMetricVerify } from "../dist/intents/onchain-metric-verify.js";
-import { ethereumTransactionGasUsed, parseBlockNumber } from "../dist/providers/ethereum-rpc.js";
+import { ethereumBalanceAtBlock, ethereumTransactionGasUsed, parseBlockNumber } from "../dist/providers/ethereum-rpc.js";
 
 const hash = `0x${"a".repeat(64)}`;
 const blockHash = `0x${"b".repeat(64)}`;
@@ -43,6 +43,24 @@ test("provider checks mainnet then retrieves and validates the receipt", async (
   assert.equal(result.gas_used, "21000");
   assert.equal(result.block_number, "21000000");
   assert.equal(result.rpc_host, "rpc.example.test");
+});
+
+test("balance provider checks Ethereum mainnet and pins eth_getBalance to the requested block", async () => {
+  const address = `0x${"a".repeat(40)}`;
+  const calls = [];
+  const result = await ethereumBalanceAtBlock(address, 123n, {
+    rpcUrl: "https://rpc.example.test",
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push({ url: String(url), method: body.method, params: body.params, redirect: options.redirect });
+      return body.method === "eth_chainId" ? jsonResponse("0x1", body.id) : jsonResponse("0x499602d2", body.id);
+    }
+  });
+  assert.deepEqual(calls.map(call => call.method), ["eth_chainId", "eth_getBalance"]);
+  assert.deepEqual(calls[1].params, [address, "0x7b"]);
+  assert.ok(calls.every(call => call.redirect === "error"));
+  assert.equal(result.balance_wei, "1234567890");
+  assert.equal(result.block_number, "123");
 });
 
 test("provider rejects wrong chain, RPC errors, and malformed receipts", async () => {

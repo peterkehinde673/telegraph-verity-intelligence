@@ -18,6 +18,57 @@ export interface EmailSecurityOptions {
   now?: () => string;
 }
 
+const EMAIL_DNS_TYPES = new Set(["A", "AAAA", "CAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT", "TLSA", "HTTPS"]);
+
+export async function lookupEmailDnsRecord(
+  input: unknown,
+  options: EmailSecurityOptions = {}
+): Promise<VerityResponse<{ domain: string; record_type: string; lookup_ok: boolean }>> {
+  const value = input !== null && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+  const domain = typeof value.domain === "string" ? value.domain.trim().toLowerCase().replace(/\.$/, "") : "";
+  const recordType = typeof value.record_type === "string" ? value.record_type.trim().toUpperCase() : "";
+  const normalizedDomain = domainToASCII(domain);
+  const retrievedAt = options.now?.() ?? new Date().toISOString();
+  const labels = normalizedDomain.split(".");
+  const validDomain = normalizedDomain.length <= 253 && labels.length >= 2 && labels.every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label));
+  const answer = { domain: normalizedDomain, record_type: recordType, lookup_ok: false };
+  const reject = (code: string, message: string): VerityResponse<typeof answer> => ({
+    intent: "EMAIL_SECURITY", verdict: "rejected", confidence: 1, answer, evidence: [],
+    uncertainty: [{ code, message }], retrieved_at: retrievedAt
+  });
+  if (!validDomain || !EMAIL_DNS_TYPES.has(recordType)) {
+    return reject("invalid_dns_request", "Provide a valid domain and a supported DNS record type (A, AAAA, CAA, CNAME, MX, NS, PTR, SOA, SRV, TXT, TLSA, or HTTPS).");
+  }
+  try {
+    const resolve = options.resolveImpl ?? dns.resolve;
+    await resolve(normalizedDomain, recordType as never);
+    const evidence = normalizeEvidence({
+      source_id: `dns:${recordType}:${normalizedDomain}`,
+      source_type: "dns",
+      title: `${recordType} DNS lookup for ${normalizedDomain}`,
+      url: `dns://${normalizedDomain}`,
+      retrieved_at: retrievedAt
+    });
+    return { intent: "EMAIL_SECURITY", verdict: "confirmed", confidence: 1, answer: { ...answer, lookup_ok: true }, evidence: [evidence], uncertainty: [], retrieved_at: retrievedAt };
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code) : "";
+    if (code === "ENODATA") {
+      // NOERROR with an empty answer is still a successful DNS lookup.
+      return { intent: "EMAIL_SECURITY", verdict: "confirmed", confidence: 1, answer: { ...answer, lookup_ok: true }, evidence: [normalizeEvidence({
+        source_id: `dns:${recordType}:${normalizedDomain}:no-data`, source_type: "dns", title: `${recordType} lookup returned NOERROR with no records`, url: `dns://${normalizedDomain}`, retrieved_at: retrievedAt
+      })], uncertainty: [], retrieved_at: retrievedAt };
+    }
+    if (code === "ENOTFOUND" || code === "EAI_NONAME") {
+      return { intent: "EMAIL_SECURITY", verdict: "not_found", confidence: 1, answer, evidence: [normalizeEvidence({
+        source_id: `dns:${recordType}:${normalizedDomain}:nxdomain`, source_type: "dns", title: `DNS name ${normalizedDomain} was not found`, url: `dns://${normalizedDomain}`, retrieved_at: retrievedAt
+      })], uncertainty: [], retrieved_at: retrievedAt };
+    }
+    return { intent: "EMAIL_SECURITY", verdict: "insufficient_evidence", confidence: 0, answer, evidence: [], uncertainty: [{
+      code: "dns_lookup_unavailable", message: "The DNS resolver did not return an authoritative success or name-not-found result."
+    }], retrieved_at: retrievedAt };
+  }
+}
+
 async function resolveTxt(resolve: typeof dns.resolve, name: string): Promise<string[]> {
   const records: unknown = await resolve(name, "TXT");
   if (

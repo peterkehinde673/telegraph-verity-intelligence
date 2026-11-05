@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { IntentRequestRejectedError } from "../api.js";
 import type { CveLookupAnswer, CveLookupOptions } from "./cve-lookup.js";
@@ -6,8 +7,27 @@ import type { SentimentAnalysisOptions, SentimentAnswer } from "./sentiment-anal
 import { sentimentAnalysis } from "./sentiment-analysis.js";
 import type { ThreatIntelligenceOptions, ThreatIndicatorType } from "./threat-intelligence.js";
 import { lookupThreatIntelligence } from "./threat-intelligence.js";
+import type { MalwareDetectionOptions } from "./malware-detection.js";
+import { detectMalware } from "./malware-detection.js";
+import type { UrlSafeOptions } from "./url-safe.js";
+import { checkUrlSafe } from "./url-safe.js";
 
-type CanonicalThreatAnswer = { malicious: boolean | null };
+type CanonicalThreatAnswer = {
+  indicator: string;
+  indicator_type: ThreatIndicatorType;
+  assessment: "inconclusive" | "confirmed_malicious";
+  malicious?: boolean;
+  source?: string;
+  pulse_count: number;
+  pulses: Array<{ name: string; description?: string; created?: string; modified?: string; tags: string[] }>;
+  provider?: "alienvault-otx";
+  summary?: string;
+};
+export interface ThreatIndicatorOptions {
+  otx?: ThreatIntelligenceOptions;
+  malware?: MalwareDetectionOptions;
+  url?: UrlSafeOptions;
+}
 type CanonicalCveAnswer = { cvss_score: number | null };
 type CanonicalVulnerabilityAnswer = { cvss_base_score: number | null };
 type CanonicalSentimentAnswer = {
@@ -29,7 +49,7 @@ function indicatorType(indicator: string): ThreatIndicatorType | undefined {
   if (/^[a-f0-9]{64}$/i.test(value)) return "sha256";
   if (/^[a-f0-9]{40}$/i.test(value)) return "sha1";
   if (/^[a-f0-9]{32}$/i.test(value)) return "md5";
-  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) || value.includes(":")) return "ip";
+  if (isIP(value) !== 0) return "ip";
   try {
     const url = new URL(value);
     if (url.protocol === "http:" || url.protocol === "https:") return "url";
@@ -65,6 +85,7 @@ function emptyScoreResponse<T extends CanonicalCveAnswer | CanonicalVulnerabilit
     verdict: hasScore ? result.verdict : abstentionVerdict,
     confidence: hasScore || result.verdict === "rejected" || result.verdict === "not_found" ? result.confidence : 0,
     answer: { [field]: hasScore ? score : null } as T,
+    details: result.answer,
     uncertainty
   };
 }
@@ -98,7 +119,7 @@ export function vulnerabilityTriageGeneral(input: unknown, options?: CveLookupOp
 
 export async function threatIntelligenceIndicator(
   input: unknown,
-  options: ThreatIntelligenceOptions = {}
+  options: ThreatIndicatorOptions = {}
 ): Promise<VerityResponse<CanonicalThreatAnswer>> {
   const raw = record(input).indicator;
   const indicator = typeof raw === "string" ? raw.trim() : "";
@@ -111,14 +132,133 @@ export async function threatIntelligenceIndicator(
           : "Provide a valid IP address, domain, HTTP(S) URL, CVE identifier, or MD5, SHA-1, or SHA-256 file hash.");
   }
 
-  const result = await lookupThreatIntelligence({ indicator, indicator_type: type }, options);
-  const pulseCount = Number(record(result.answer).pulse_count);
-  const explanation = result.verdict === "rejected" || result.verdict === "insufficient_evidence"
-    ? result.uncertainty[0]?.message
-    : pulseCount > 0
-      ? "AlienVault OTX pulse matches are contextual reports and do not establish a reliable malicious classification."
-      : "No OTX pulse match was found; absence from this feed does not establish a benign classification.";
-  throw new IntentRequestRejectedError(explanation ?? "The available threat-intelligence feed cannot establish a reliable malicious or benign classification.");
+  if (["md5", "sha1", "sha256"].includes(type) && (options.malware || process.env.MALWAREBAZAAR_AUTH_KEY)) {
+    const result = await detectMalware(indicator, options.malware);
+    const details = record(result.answer);
+    if (result.verdict === "confirmed" && details.known_malicious === true && result.evidence.length > 0) {
+      return {
+        intent: "THREAT_INTELLIGENCE_INDICATOR",
+        verdict: "confirmed",
+        confidence: result.confidence,
+        answer: {
+          indicator,
+          indicator_type: type,
+          assessment: "confirmed_malicious",
+          malicious: true,
+          source: "MalwareBazaar",
+          pulse_count: 0,
+          pulses: [],
+          summary: "The exact file hash matched an attributable MalwareBazaar malware record."
+        },
+        evidence: result.evidence,
+        uncertainty: result.uncertainty,
+        retrieved_at: result.retrieved_at
+      };
+    }
+    return {
+      intent: "THREAT_INTELLIGENCE_INDICATOR",
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      answer: {
+        indicator,
+        indicator_type: type,
+        assessment: "inconclusive",
+        pulse_count: 0,
+        pulses: [],
+        source: "MalwareBazaar",
+        summary: result.verdict === "not_found"
+          ? "MalwareBazaar returned no exact hash match. The result does not establish that the file is benign."
+          : "MalwareBazaar did not return a usable result for this hash."
+      },
+      evidence: result.evidence,
+      uncertainty: result.uncertainty.length ? result.uncertainty : [{
+        code: "hash_feed_no_match",
+        message: "No exact MalwareBazaar hash match was found; a no-match does not establish that the file is benign."
+      }],
+      retrieved_at: result.retrieved_at
+    };
+  }
+
+  if ((type === "url" || type === "domain") && (options.url || process.env.GOOGLE_SAFE_BROWSING_API_KEY)) {
+    const lookupUrl = type === "url" ? indicator : `https://${indicator}/`;
+    const result = await checkUrlSafe(lookupUrl, options.url);
+    const details = record(result.answer);
+    const matches = Array.isArray(details.matches) ? details.matches : [];
+    if (result.verdict === "confirmed" && matches.length > 0 && result.evidence.length > 0) {
+      return {
+        intent: "THREAT_INTELLIGENCE_INDICATOR",
+        verdict: "confirmed",
+        confidence: result.confidence,
+        answer: {
+          indicator,
+          indicator_type: type,
+          assessment: "confirmed_malicious",
+          malicious: true,
+          source: "Google Safe Browsing",
+          pulse_count: 0,
+          pulses: [],
+          summary: `Google Safe Browsing returned ${matches.length} threat match record(s) for the queried ${type === "domain" ? "domain root URL" : "URL"}.`
+        },
+        evidence: result.evidence,
+        uncertainty: result.uncertainty,
+        retrieved_at: result.retrieved_at
+      };
+    }
+    return {
+      intent: "THREAT_INTELLIGENCE_INDICATOR",
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      answer: {
+        indicator,
+        indicator_type: type,
+        assessment: "inconclusive",
+        pulse_count: 0,
+        pulses: [],
+        source: "Google Safe Browsing",
+        summary: result.verdict === "not_found"
+          ? "Google Safe Browsing returned no match. This does not establish that the indicator is safe."
+          : "Google Safe Browsing did not return a usable result for this indicator."
+      },
+      evidence: result.evidence,
+      uncertainty: result.uncertainty.length ? result.uncertainty : [{
+        code: "url_feed_no_match",
+        message: "No Google Safe Browsing match was found; a no-match does not establish that the indicator is safe."
+      }],
+      retrieved_at: result.retrieved_at
+    };
+  }
+
+  const result = await lookupThreatIntelligence({ indicator, indicator_type: type }, options.otx);
+  if (result.verdict === "rejected") {
+    throw new IntentRequestRejectedError(result.uncertainty[0]?.message ?? "The indicator was rejected by the configured threat-intelligence handler.");
+  }
+  const answer = record(result.answer);
+  const pulseCount = typeof answer.pulse_count === "number" ? answer.pulse_count : 0;
+  const pulses = Array.isArray(answer.pulses) ? answer.pulses as CanonicalThreatAnswer["pulses"] : [];
+  const uncertainty = result.verdict === "insufficient_evidence"
+    ? result.uncertainty
+    : [{
+        code: pulseCount > 0 ? "contextual_threat_reports" : "threat_feed_no_match",
+        message: pulseCount > 0
+          ? "AlienVault OTX returned contextual pulse reports, but these do not by themselves establish that the indicator is malicious."
+          : "AlienVault OTX returned no matching evidence. A no-match does not establish that the indicator is benign."
+      }];
+  return {
+    intent: "THREAT_INTELLIGENCE_INDICATOR",
+    verdict: "insufficient_evidence",
+    confidence: 0,
+    answer: {
+      indicator: typeof answer.indicator === "string" ? answer.indicator : indicator,
+      indicator_type: type,
+      assessment: "inconclusive",
+      pulse_count: pulseCount,
+      pulses,
+      provider: "alienvault-otx"
+    },
+    evidence: result.evidence,
+    uncertainty,
+    retrieved_at: result.retrieved_at
+  };
 }
 
 export async function sentimentAnalysisGeneral(

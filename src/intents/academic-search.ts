@@ -13,18 +13,21 @@ export interface AcademicResult {
 export interface AcademicSearchAnswer {
   query: string;
   results: AcademicResult[];
+  total_matches?: number;
 }
 
+export type AcademicSearchResults = Array<{
+  title: string;
+  url: string;
+  source_id: string;
+  authors?: string[];
+  published_at?: string | null;
+  abstract?: string | null;
+  source_type?: string;
+}> & { total_matches?: number };
+
 export interface AcademicSearchOptions {
-  searchImpl?: (query: string) => Promise<Array<{
-    title: string;
-    url: string;
-    source_id: string;
-    authors?: string[];
-    published_at?: string | null;
-    abstract?: string | null;
-    source_type?: string;
-  }>>;
+  searchImpl?: (query: string) => Promise<AcademicSearchResults>;
   now?: () => string;
   max_results?: number;
 }
@@ -91,7 +94,10 @@ export async function academicSearch(
           authors: item.authors ?? [],
           published_at: item.published_at ?? null,
           abstract: item.abstract ?? null
-        }))
+        })),
+        total_matches: typeof raw.total_matches === "number" && Number.isSafeInteger(raw.total_matches) && raw.total_matches >= 0
+          ? raw.total_matches
+          : raw.length
       },
       evidence,
       uncertainty: selected.length > 0 ? [] : [{

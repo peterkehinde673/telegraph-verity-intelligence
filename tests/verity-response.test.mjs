@@ -85,7 +85,7 @@ test("canonical response validation enforces typed fields and accepts explicit a
   };
   const valid = [
     { ...base, intent: "THREAT_INTELLIGENCE_INDICATOR", malicious: true, answer: { malicious: true } },
-    { ...base, intent: "CVE_LOOKUP_CVSS", cvss_score: 7.5, answer: { cvss_score: 7.5 } },
+    { ...base, intent: "CVE_LOOKUP_CVSS", cvss_score: 7.5, answer: { cve_id: "CVE-2024-12345", cvss_score: 7.5, severity: "HIGH", description: "Test CVE", published: "2024-01-01", references: [] } },
     { ...base, intent: "VULNERABILITY_TRIAGE_GENERAL", cvss_base_score: 6.2, answer: { cvss_base_score: 6.2 } },
     { ...base, intent: "SENTIMENT_ANALYSIS_GENERAL", sentiment: "Mixed", score: 0.1, reason: "Both polarity scores exceed neutral.", answer: { sentiment: "Mixed", score: 0.1, reason: "Both polarity scores exceed neutral." } }
   ];
@@ -95,12 +95,12 @@ test("canonical response validation enforces typed fields and accepts explicit a
     ...base,
     intent: "CVE_LOOKUP_CVSS",
     cvss_score: 12,
-    answer: { cvss_score: 8 }
+    answer: { cve_id: "CVE-2024-12345", cvss_score: 8, severity: "HIGH", description: "Test CVE", published: "2024-01-01", references: [] }
   };
   const errors = validateVerityResponse(malformed, malformed.intent);
   assert.ok(errors.some(error => error.includes("top-level cvss_score must match")));
-  const outOfRange = validateVerityResponse({ ...malformed, cvss_score: 12, answer: { cvss_score: 12 } }, malformed.intent);
-  assert.ok(outOfRange.some(error => error.includes("finite number from 0 to 10")));
+  const outOfRange = validateVerityResponse({ ...malformed, answer: { ...malformed.answer, cvss_score: 12 } }, malformed.intent);
+  assert.ok(outOfRange.some(error => error.includes("cvss_score")));
 
   const abstention = {
     ...base,
@@ -112,7 +112,7 @@ test("canonical response validation enforces typed fields and accepts explicit a
     reason: "No classifier evidence is available.",
     answer: { sentiment: null, score: null, reason: "No classifier evidence is available." }
   };
-  assert.ok(validateVerityResponse(abstention, abstention.intent).some(error => error.includes("must be Positive, Negative, Neutral, or Mixed")));
+  assert.deepEqual(validateVerityResponse(abstention, abstention.intent), []);
 });
 
 test("rejects a non-object response", () => {

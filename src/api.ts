@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { VerityIntent } from "./intents/catalogue.js";
-import { VERITY_INTENTS } from "./intents/catalogue.js";
 import type { VerityResponse } from "./contracts/verity-response.js";
+import { canonicalInputToLocal, resolveTelegraphIntent, validateCanonicalInput } from "./intents/canonical-routing.js";
 
 export interface IntentRequest {
   intent: string;
@@ -19,12 +19,554 @@ export type IntentHandler = (
   input: unknown
 ) => Promise<VerityResponse>;
 
-export interface VerityRouter {
-  dispatch(request: IntentRequest): Promise<VerityResponse | null>;
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
-function isSupportedIntent(value: string): value is VerityIntent {
-  return (VERITY_INTENTS as readonly string[]).includes(value);
+function rows(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => asRecord(item) !== null) : [];
+}
+
+function safeBrief(items: Array<{ title: string; excerpt: string }>): string {
+  return items.slice(0, 3).map((item, index) => `${index + 1}. ${item.title}: ${item.excerpt}`)
+    .join(" ").slice(0, 1200);
+}
+
+function canonicalBrief(value: string): string {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  if (normalized.length <= 80) return normalized;
+  return `${normalized.slice(0, 77).trimEnd()}...`;
+}
+
+function evidenceBrief(response: VerityResponse): string {
+  return safeBrief(response.evidence.map((item) => ({
+    title: item.title ?? item.source_id,
+    excerpt: item.excerpt ?? "No excerpt was provided by the source."
+  })));
+}
+
+function sourceFields(response: VerityResponse): { source_count: number; sources: string[] } {
+  const sources = [...new Set(response.evidence.map((item) => item.url ?? item.title ?? item.source_id))];
+  return { source_count: sources.length, sources };
+}
+
+function adaptCanonicalResponse(
+  intent: string,
+  response: VerityResponse,
+  canonicalInput?: unknown
+): VerityResponse {
+  const answer = asRecord(response.answer);
+  if (!answer) return response;
+
+  if (intent === "FACT_CHECK_GENERAL") {
+    const sources = [...new Set(response.evidence.map((item) => item.url ?? item.title ?? item.source_id))];
+    const claim = typeof answer.claim === "string" ? answer.claim : "";
+    const localVerdict = typeof answer.verdict === "string" ? answer.verdict.toLowerCase() : "unverified";
+    const claimVerdict = ({
+      true: "True",
+      false: "False",
+      mixed: "Mixed",
+      unverified: "Unverified"
+    } as Record<string, string>)[localVerdict] ?? "Unverified";
+    const reasoning = typeof answer.explanation === "string" ? answer.explanation : "";
+    return {
+      ...response,
+      answer: { claim, verdict: claimVerdict, reasoning, sources },
+      details: answer,
+      claim,
+      reasoning,
+      sources
+    };
+  }
+
+  if (intent === "CODE_REVIEW_GENERAL") {
+    if (response.verdict === "rejected") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "Provide code or a diff to review.");
+    }
+    const findings = rows(answer.findings);
+    const decision = findings.some((finding) => finding.severity === "high" || finding.severity === "medium")
+      ? "Request changes"
+      : "Comment";
+    const summary = findings.length === 0
+      ? "No configured static heuristic matched. This is not an approval or proof that the code is safe."
+      : `Static heuristic review found ${findings.length} potential issue(s). Review each finding in context; this is not a full semantic or security audit.`;
+    return {
+      ...response,
+      answer: { verdict: decision, findings, summary },
+      details: answer,
+      canonical_verdict: decision,
+      findings,
+      summary
+    };
+  }
+
+  if (intent === "SECURITY_REVIEW_GENERAL") {
+    if (response.verdict === "rejected") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "Provide source code or configuration text to review.");
+    }
+    const issues = rows(answer.findings);
+    const issueCategories = [...new Set(issues.flatMap((finding) => typeof finding.rule_id === "string" ? [finding.rule_id] : []))];
+    const severityRank = (finding: Record<string, unknown>) => ({ critical: 4, high: 3, medium: 2, low: 1 }[String(finding.severity).toLowerCase()] ?? 0);
+    const strongest = issues.reduce((max, item) => Math.max(max, severityRank(item)), 0);
+    const verdict = strongest >= 3 ? "Insecure" : "Needs changes";
+    const summary = issues.length === 0
+      ? "No configured static security heuristic matched. This limited source-text scan cannot certify the target as secure; use a complete code, dependency, and runtime review."
+      : `The static heuristic scan found ${issues.length} potential issue(s). Findings need manual validation; no dependency or remote-target scan was performed.`;
+    return {
+      ...response,
+      answer: {
+        verdict,
+        vulnerability_count: issues.length,
+        issues: issueCategories,
+        summary
+      },
+      details: answer,
+      canonical_verdict: verdict,
+      vulnerability_count: issues.length,
+      issues: issueCategories,
+      summary
+    };
+  }
+
+  if (["RESEARCH_QUERY_GENERAL", "RESEARCH_SYNTHESIS_GENERAL"].includes(intent)) {
+    const canonicalAnswer = intent === "RESEARCH_SYNTHESIS_GENERAL"
+      ? (typeof answer.synthesis === "string" ? answer.synthesis.trim() : "")
+      : evidenceBrief(response);
+    const answerText = canonicalAnswer || evidenceBrief(response);
+    return {
+      ...response,
+      answer: answerText,
+      details: answer,
+      ...sourceFields(response),
+      brief: canonicalBrief(answerText),
+      ...(typeof answer.query === "string" ? { query: answer.query } : {}),
+      ...(typeof answer.question === "string" ? { query: answer.question } : {})
+    };
+  }
+
+  if (intent === "NEWS_SEARCH_GENERAL") {
+    const results = rows(answer.results);
+    const text = safeBrief(results.map((item) => ({
+      title: typeof item.title === "string" ? item.title : "Untitled result",
+      excerpt: typeof item.excerpt === "string" && item.excerpt.trim() ? item.excerpt.trim() : "No excerpt was provided by the source."
+    })));
+    const sources = [...new Set(response.evidence.map((item) => item.url ?? item.title ?? item.source_id))];
+    const brief = canonicalBrief(text);
+    return {
+      ...response,
+      answer: text,
+      details: answer,
+      result_count: sources.length,
+      sources,
+      brief
+    };
+  }
+
+  if (intent === "WEB_SEARCH_GENERAL") {
+    const text = evidenceBrief(response);
+    const sources = [...new Set(response.evidence.map((item) => item.url ?? item.title ?? item.source_id))];
+    return {
+      ...response,
+      answer: text,
+      details: answer,
+      sources,
+      brief: canonicalBrief(text)
+    };
+  }
+
+  if (intent === "NEWS_HEADLINES_GENERAL") {
+    const headlineRows = rows(answer.headlines);
+    const headlines = headlineRows.map((headline) => typeof headline.title === "string" ? headline.title : "");
+    const urls = headlineRows.map((headline) => typeof headline.url === "string" ? headline.url : "");
+    const validDates = headlineRows.flatMap((headline) => {
+      const date = headline.published_at;
+      return typeof date === "string" && Number.isFinite(Date.parse(date)) ? [new Date(date).toISOString()] : [];
+    }).sort();
+    const window = validDates.length > 0
+      ? `Returned headline publication dates: ${validDates[0]} through ${validDates[validDates.length - 1]}.`
+      : "Latest available feed items; publisher time bounds were unavailable.";
+    const topHeadline = headlines[0] ?? "";
+    const brief = safeBrief(headlineRows.map((headline) => ({
+      title: typeof headline.title === "string" ? headline.title : "Untitled headline",
+      excerpt: typeof headline.published_at === "string" ? headline.published_at : "Publisher timestamp unavailable."
+    })));
+    return {
+      ...response,
+      answer: brief,
+      details: answer,
+      topic: typeof answer.topic === "string" ? answer.topic : "",
+      headlines,
+      urls,
+      window,
+      top_headline: topHeadline,
+      brief: canonicalBrief(brief)
+    };
+  }
+
+  if (intent === "TWITTER_SEARCH_GENERAL") {
+    const posts = rows(answer.results);
+    const postTexts = posts.map((post) => typeof post.text === "string" ? post.text : "");
+    const authors = posts.map((post) => typeof post.author_username === "string" ? post.author_username : "");
+    const urls = posts.map((post) => typeof post.url === "string" ? post.url : "");
+    const brief = safeBrief(posts.map((post) => ({
+      title: typeof post.author_username === "string" ? `@${post.author_username}` : "Public X post",
+      excerpt: typeof post.text === "string" ? post.text : "Post text unavailable."
+    })));
+    return {
+      ...response,
+      answer: brief,
+      details: answer,
+      posts: postTexts,
+      authors,
+      urls,
+      brief: canonicalBrief(brief)
+    };
+  }
+
+  if (intent === "ACADEMIC_SEARCH_GENERAL") {
+    const papers = rows(answer.results);
+    const dois = [...new Set(papers.flatMap((paper) => {
+      const sourceId = typeof paper.source_id === "string" ? paper.source_id : "";
+      const fromId = sourceId.match(/^doi:(10\.\d{4,9}\/\S+)$/i)?.[1];
+      if (fromId) return [fromId];
+      if (typeof paper.url === "string") {
+        try {
+          const parsed = new URL(paper.url);
+          if (parsed.hostname.toLowerCase() === "doi.org") {
+            const doi = decodeURIComponent(parsed.pathname.replace(/^\//, ""));
+            if (/^10\.\d{4,9}\/\S+$/i.test(doi)) return [doi];
+          }
+        } catch {
+          // A malformed link is not represented as a DOI.
+        }
+      }
+      return [];
+    }))];
+    const text = safeBrief(papers.map((paper) => ({
+      title: typeof paper.title === "string" ? paper.title : "Untitled scholarly work",
+      excerpt: typeof paper.abstract === "string" && paper.abstract.trim()
+        ? paper.abstract.trim()
+        : "No abstract was provided by the source."
+    })));
+    return {
+      ...response,
+      answer: text,
+      details: answer,
+      query: typeof answer.query === "string" ? answer.query : "",
+      paper_titles: papers.flatMap((paper) => typeof paper.title === "string" ? [paper.title] : []),
+      dois,
+      total_matches: typeof answer.total_matches === "number" ? answer.total_matches : papers.length,
+      brief: canonicalBrief(text)
+    };
+  }
+
+  if (intent === "CVE_LOOKUP_CVSS") {
+    const details = asRecord(response.details) ?? {};
+    const cvss = asRecord(details.cvss) ?? {};
+    const score = cvss.base_score;
+    const severity = typeof cvss.severity === "string" ? cvss.severity.toUpperCase() : "";
+    const cveId = typeof details.cve_id === "string" ? details.cve_id : "";
+    const description = typeof details.description === "string" ? details.description : "";
+    const publishedAt = typeof details.published_at === "string" ? details.published_at : "";
+    const references = rows(details.references).flatMap((item) => typeof item.url === "string" ? [item.url] : []);
+    if (typeof score !== "number" || !["NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(severity) || !cveId || !description || !Number.isFinite(Date.parse(publishedAt))) {
+      throw new IntentRequestRejectedError("NVD did not provide all required canonical CVE v3.1 fields without deriving severity from the score.");
+    }
+    const published = new Date(publishedAt).toISOString().slice(0, 10);
+    if (!Number.isFinite(Date.parse(published)) || new Date(published).toISOString().slice(0, 10) !== published) {
+      throw new IntentRequestRejectedError("NVD returned an invalid CVE publication date.");
+    }
+    const severityValue = severity as "NONE" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+    const answer = { cve_id: cveId, cvss_score: score, severity: severityValue, description: description.slice(0, 1000), published, references };
+    return { ...response, answer, ...answer };
+  }
+
+  if (intent === "ONCHAIN_METRIC_VERIFY_GENERAL" && response.verdict !== "confirmed") {
+    throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The requested block-pinned Ethereum balance is unavailable.");
+  }
+
+  if (intent === "CONTENT_EXTRACTION_GENERAL") {
+    const content = typeof answer.content === "string" ? answer.content : "";
+    const title = typeof answer.title === "string" ? answer.title : "";
+    const url = typeof answer.url === "string" ? answer.url : typeof answer.source === "string" ? answer.source : "";
+    const entities = rows(answer.entities);
+    const brief = canonicalBrief(typeof answer.brief === "string" ? answer.brief : content);
+    return {
+      ...response,
+      answer: { title, content, url, entities, brief },
+      details: answer,
+      title,
+      content,
+      url,
+      entities,
+      brief
+    };
+  }
+
+  if (intent === "CONTENT_VERIFICATION_GENERAL") {
+    const signal = answer.signal;
+    const verdict = signal === "verified" ? "Verified" : signal === "mismatch" ? "Unverified" : "Inconclusive";
+    const explanation = typeof answer.explanation === "string" ? answer.explanation : "The available evidence did not establish a conclusion.";
+    const evidence = [...new Set(response.evidence.map((item) => item.url ?? item.title ?? item.source_id))];
+    return {
+      ...response,
+      answer: { verdict, confidence: response.confidence, answer: explanation, evidence },
+      details: answer,
+      canonical_verdict: verdict,
+      confidence: signal === "indeterminate" ? 0 : response.confidence,
+      sources: evidence
+    };
+  }
+
+  if (intent === "TEXT_AUTHENTICITY_CHECK_GENERAL") {
+    const signal = answer.signal;
+    const verdict = signal === "consistent" ? "Likely authentic" : signal === "inconsistent" ? "Likely fabricated" : "Unverifiable";
+    const reasons = Array.isArray(answer.indicators) ? answer.indicators.filter((item): item is string => typeof item === "string") : [];
+    return { ...response, answer: { verdict, reasons, confidence: response.confidence }, details: answer, canonical_verdict: verdict, reasons };
+  }
+
+  if (intent === "AI_TEXT_DETECTION_GENERAL") {
+    const signal = answer.signal;
+    const probability = typeof answer.ai_probability === "number" ? answer.ai_probability : null;
+    if (signal === "indeterminate" || probability === null) {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The configured detector did not provide a usable classification and probability.");
+    }
+    const verdict = signal === "ai_likely" ? "Likely AI-generated" : "Likely human";
+    const cues = Array.isArray(answer.indicators) ? answer.indicators.filter((item): item is string => typeof item === "string") : [];
+    return { ...response, answer: { verdict, ai_likelihood: probability, cues }, details: answer, canonical_verdict: verdict, ai_likelihood: probability, cues };
+  }
+
+  if (["DEEPFAKE_DETECTION_GENERAL", "MEDIA_AUTHENTICITY_CHECK_GENERAL", "IMAGE_VERIFICATION_GENERAL", "VIDEO_VERIFICATION_GENERAL"].includes(intent)) {
+    const signal = answer.signal;
+    const manipulated = signal === "manipulated_likely" || signal === "provenance_inconsistent" || signal === "mismatch";
+    const authentic = signal === "authentic_likely" || signal === "provenance_consistent" || signal === "verified";
+    const verdict = manipulated ? "Likely manipulated" : authentic ? "Likely authentic" : "Inconclusive";
+    const indicators = Array.isArray(answer.indicators) ? answer.indicators.filter((item): item is string => typeof item === "string") : [];
+    const evidence = [...new Set([...response.evidence.map((item) => item.url ?? item.title ?? item.source_id), ...indicators])];
+    const summary = response.uncertainty[0]?.message ?? (indicators.join(" ") || "The configured verifier returned no explanation.");
+    return { ...response, answer: { verdict, confidence: authentic || manipulated ? response.confidence : 0, evidence, summary }, details: answer, canonical_verdict: verdict };
+  }
+
+  if (intent === "CONTENT_MODERATION_GENERAL") {
+    if (response.verdict === "insufficient_evidence" || response.verdict === "rejected") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "A configured moderation classifier is required.");
+    }
+    const findings = rows(answer.findings);
+    const categories = [...new Set(findings.filter((finding) => finding.category !== "benign" && typeof finding.score === "number" && finding.score >= 0.5)
+      .map((finding) => String(finding.category)))];
+    const flagged = answer.flagged === true;
+    const verdict = flagged ? "Flagged" : "Safe";
+    const reason = categories.length ? `Flagged categories: ${categories.join(", ")}.` : "The configured classifier found no policy category above its threshold.";
+    return { ...response, answer: { verdict, flagged, categories, reason }, details: answer, canonical_verdict: verdict, flagged, categories, reason };
+  }
+
+  if (intent === "SSL_VERIFICATION_CERT") {
+    const certificateRejected = response.uncertainty.some(item => item.code === "certificate_not_authorized");
+    const certificateValid = response.verdict === "confirmed"
+      ? true
+      : certificateRejected
+        ? false
+        : undefined;
+    if (certificateValid === undefined) {
+      throw new IntentRequestRejectedError(
+        response.uncertainty[0]?.message ?? "The certificate could not be verified."
+      );
+    }
+    return {
+      ...response,
+      answer: {
+        ...answer,
+        host: answer.hostname,
+        certificate_valid: certificateValid
+      },
+      certificate_valid: certificateValid
+    };
+  }
+
+  if (intent === "DNS_RECORD_LOOKUP_GENERAL") {
+    const records = Array.isArray(answer.records) ? answer.records : null;
+    let hasRecord: boolean;
+    if (response.verdict === "confirmed" && records) {
+      hasRecord = records.length > 0;
+    } else if (response.verdict === "not_found") {
+      hasRecord = false;
+    } else {
+      throw new IntentRequestRejectedError(
+        response.uncertainty[0]?.message ?? "The DNS record could not be verified."
+      );
+    }
+    return {
+      ...response,
+      answer: {
+        ...answer,
+        name: answer.hostname,
+        has_record: hasRecord
+      },
+      has_record: hasRecord
+    };
+  }
+
+  if (intent === "URL_SAFE_GENERAL") {
+    if (response.verdict === "rejected") throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "Provide a valid HTTP(S) URL.");
+    const matches = rows(answer.matches);
+    const unavailable = response.verdict === "insufficient_evidence";
+    const verdict = unavailable ? "Unknown" : matches.length > 0 ? "Malicious" : "Unknown";
+    const detections = matches.length > 0 ? 1 : 0;
+    const url = typeof answer.normalized_url === "string" ? answer.normalized_url : typeof answer.input_url === "string" ? answer.input_url : "";
+    const summary = unavailable
+      ? "The reputation provider did not return a usable result."
+      : matches.length > 0
+        ? `Google Safe Browsing returned ${matches.length} threat match record(s); one provider was queried.`
+        : "Google Safe Browsing returned no match. This is not proof that the URL is safe.";
+    return { ...response, answer: { url, verdict, detections, summary }, details: answer, url, canonical_verdict: verdict, detections, summary };
+  }
+
+  if (intent === "MALWARE_DETECTION_HASH") {
+    if (response.verdict === "rejected") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "A usable hash reputation result is unavailable.");
+    }
+    const matches = rows(answer.matches);
+    const indicator = typeof answer.indicator === "string" ? answer.indicator : "";
+    if (response.verdict === "insufficient_evidence" || answer.known_malicious !== true || matches.length === 0) {
+      const unavailable = response.verdict === "insufficient_evidence";
+      return {
+        ...response,
+        verdict: "insufficient_evidence",
+        confidence: 0,
+        answer: {
+          indicator,
+          assessment: unavailable ? "unavailable" : "inconclusive",
+          detections: 0,
+          summary: unavailable
+            ? "The configured hash reputation provider did not return a usable result."
+            : "No match was returned by the queried hash feed. This does not establish that the file is benign."
+        },
+        details: answer,
+        uncertainty: response.uncertainty.length
+          ? response.uncertainty
+          : [{ code: "hash_feed_no_match", message: "No match was returned by the queried feed; this does not establish that the file is benign." }]
+      };
+    }
+    return { ...response, answer: { malicious: true }, details: answer, malicious: true };
+  }
+
+  if (intent === "CODE_PATCH_VERIFY_GENERAL") {
+    const localConclusion = answer.conclusion;
+    const checks = rows(answer.checks);
+    const hasPending = localConclusion === "pending";
+    const failedCheck = checks.find((check) => check.status === "completed" && !["success", "neutral", "skipped"].includes(String(check.conclusion)));
+    const successChecks = checks.filter((check) => check.status === "completed" && ["success", "neutral", "skipped"].includes(String(check.conclusion)));
+    const conclusion = hasPending
+      ? "pending"
+      : failedCheck
+        ? (["cancelled", "timed_out", "failure"].includes(String(failedCheck.conclusion)) ? String(failedCheck.conclusion) : "failure")
+        : successChecks.length && successChecks.every((check) => check.conclusion === "skipped")
+          ? "skipped"
+          : successChecks.length && successChecks.every((check) => check.conclusion === "neutral")
+            ? "neutral"
+            : "success";
+    if (localConclusion === "no_checks" || !checks.length) {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "No GitHub CI check runs were available for this patch.");
+    }
+    const passed = ["success", "neutral", "skipped"].includes(conclusion);
+    const commit = typeof answer.commit_sha === "string" ? answer.commit_sha : "";
+    const repository = typeof answer.repository === "string" ? answer.repository : "";
+    const pipeline = response.evidence.find((item) => item.url)?.url ?? `https://github.com/${repository}/actions`;
+    const canonicalAnswer = { conclusion, passed, commit, pipeline };
+    return { ...response, answer: canonicalAnswer, details: answer, ...canonicalAnswer };
+  }
+
+  if (intent === "URL_SCAN_VERDICT") {
+    if (response.verdict === "rejected") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "A URL threat reputation result is unavailable.");
+    }
+    const matches = rows(answer.matches);
+    const url = typeof answer.normalized_url === "string" ? answer.normalized_url : "";
+    if (response.verdict === "insufficient_evidence" || matches.length === 0) {
+      const unavailable = response.verdict === "insufficient_evidence";
+      return {
+        ...response,
+        verdict: "insufficient_evidence",
+        confidence: 0,
+        answer: {
+          url,
+          assessment: unavailable ? "unavailable" : "inconclusive",
+          detections: 0,
+          summary: unavailable
+            ? "The configured URL reputation provider did not return a usable result."
+            : "Google Safe Browsing returned no match. The result is inconclusive and does not establish that the URL is safe."
+        },
+        details: { provider: "Google Safe Browsing", checked_url: url, matches, scope: "A no-match is not a guarantee of harmlessness." },
+        uncertainty: response.uncertainty.length
+          ? response.uncertainty
+          : [{ code: "feed_non_match_inconclusive", message: "No match was returned by the queried feed; this does not establish that the URL is safe." }]
+      };
+    }
+    return {
+      ...response,
+      answer: { safe: false },
+      details: { provider: "Google Safe Browsing", checked_url: url, matches, scope: "A positive feed match is evidence of a threat; a no-match is inconclusive." },
+      safe: false
+    };
+  }
+
+  if (intent === "SLA_COMPLIANCE_GENERAL") {
+    const input = asRecord(canonicalInput) ?? {};
+    const service = typeof input.service === "string" ? input.service : "";
+    const period = typeof input.period === "string" ? input.period : "";
+    return {
+      ...response,
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      answer: {
+        service,
+        period,
+        assessment: "unavailable",
+        summary: "No historical monitoring source or authoritative SLA target is configured, so uptime and compliance cannot be verified."
+      },
+      details: answer,
+      uncertainty: [{
+        code: "sla_history_unavailable",
+        message: "No historical monitoring source or authoritative service target is configured. No uptime percentage or compliance result was inferred."
+      }]
+    };
+  }
+
+  if (intent === "REGRESSION_VERIFY_GENERAL") {
+    const input = asRecord(canonicalInput) ?? {};
+    const change = typeof input.change === "string" ? input.change : "";
+    return {
+      ...response,
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      answer: {
+        change,
+        assessment: "unavailable",
+        summary: "No trusted test baseline is configured to establish whether this change introduced a failure."
+      },
+      details: answer,
+      uncertainty: [{
+        code: "regression_baseline_unavailable",
+        message: "A change reference and failed CI result alone cannot establish causation. No trusted before/after test evidence is configured, so regression status remains unavailable."
+      }]
+    };
+  }
+
+  if (intent === "EMAIL_SECURITY_GENERAL") {
+    if (response.verdict === "rejected" || response.verdict === "insufficient_evidence") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The requested DNS record lookup could not be completed.");
+    }
+    const lookupOk = answer.lookup_ok === true;
+    return { ...response, answer: { lookup_ok: lookupOk }, details: answer, lookup_ok: lookupOk };
+  }
+
+  return response;
+}
+
+export interface VerityRouter {
+  dispatch(request: IntentRequest): Promise<VerityResponse | null>;
 }
 
 export function createIntentRouter(
@@ -32,12 +574,36 @@ export function createIntentRouter(
 ): VerityRouter {
   return {
     async dispatch(request) {
-      if (!isSupportedIntent(request.intent)) return null;
+      const resolved = resolveTelegraphIntent(request.intent);
+      if (!resolved) return null;
 
-      const handler = handlers[request.intent];
+      const handler = handlers[resolved.localIntent];
       if (!handler) return null;
 
-      return handler(request.input);
+      if (resolved.canonicalIntent) {
+        const inputError = validateCanonicalInput(resolved.canonicalIntent, request.input);
+        if (inputError) throw new IntentRequestRejectedError(inputError);
+      }
+
+      const input = resolved.canonicalIntent
+        ? canonicalInputToLocal(resolved.canonicalIntent, request.input)
+        : request.input;
+      const result = await handler(input);
+      if (resolved.canonicalIntent) {
+        const canonicalResult = adaptCanonicalResponse(resolved.canonicalIntent, result, request.input);
+        canonicalResult.intent = resolved.canonicalIntent;
+        // Telegraph's intent reader consumes named answer fields. Keep the
+        // normalized envelope and mirror answer fields for canonical parsing.
+        if (canonicalResult.answer !== null && typeof canonicalResult.answer === "object" && !Array.isArray(canonicalResult.answer)) {
+          for (const [name, value] of Object.entries(canonicalResult.answer)) {
+            if (!Object.hasOwn(canonicalResult, name)) {
+              (canonicalResult as unknown as Record<string, unknown>)[name] = value;
+            }
+          }
+        }
+        return canonicalResult;
+      }
+      return result;
     }
   };
 }
@@ -88,15 +654,19 @@ export function requestToIntentRequest(
     return { intent: candidate.intent, input: candidate.input };
   }
 
-  const directCanonicalField: Record<string, string> = {
-    THREAT_INTELLIGENCE_INDICATOR: "indicator",
-    VULNERABILITY_TRIAGE_GENERAL: "cve_id",
-    CVE_LOOKUP_CVSS: "cve_id",
-    SENTIMENT_ANALYSIS_GENERAL: "text"
-  };
-  const field = directCanonicalField[candidate.intent];
-  if (field) {
-    return { intent: candidate.intent, input: { [field]: candidate[field] } };
+  // Telegraph typed requests use { intent, params }; preserve the parameters
+  // as the handler input so intent adapters can validate/map them explicitly.
+  if (Object.hasOwn(candidate, "params")) {
+    return { intent: candidate.intent, input: candidate.params };
+  }
+
+  // Also accept typed named parameters at the body root. Keep intent out of
+  // the handler payload and retain every named field for contract validation.
+  const namedParameters = Object.fromEntries(
+    Object.entries(candidate).filter(([key]) => key !== "intent")
+  );
+  if (Object.keys(namedParameters).length > 0) {
+    return { intent: candidate.intent, input: namedParameters };
   }
 
   return {

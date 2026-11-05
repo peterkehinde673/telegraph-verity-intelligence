@@ -8,6 +8,14 @@ export interface ResearchSynthesisAnswer {
 }
 
 export interface ResearchSynthesisOptions {
+  searchImpl?: (question: string) => Promise<Array<{
+    source_id: string;
+    source_type?: string;
+    title: string;
+    excerpt?: string | null;
+    url?: string | null;
+    published_at?: string | null;
+  }>>;
   synthesizeImpl?: (question: string, evidence: Array<{
     source_id: string;
     title: string;
