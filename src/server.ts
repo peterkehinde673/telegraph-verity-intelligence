@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { createIntentRouter, IntentRequestRejectedError, readJsonBody, requestToIntentRequest, sendJson } from "./api.js";
 import { loadConfig } from "./config.js";
 import { VERITY_INTENTS } from "./intents/catalogue.js";
@@ -26,6 +27,24 @@ const server = createServer(async (request, response) => {
       count: VERITY_INTENTS.length,
       intents: VERITY_INTENTS
     });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/miner.yaml") {
+    try {
+      const yaml = await readFile(new URL("../miner-integrate-candidate.yaml", import.meta.url));
+      response.writeHead(200, {
+        "content-type": "application/yaml; charset=utf-8",
+        "cache-control": "no-store",
+        "content-length": yaml.length
+      });
+      response.end(yaml);
+    } catch {
+      sendJson(response, 500, {
+        error: "yaml_unavailable",
+        message: "The public miner YAML could not be read."
+      });
+    }
     return;
   }
 
