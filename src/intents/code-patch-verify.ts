@@ -1,7 +1,7 @@
 import type { VerityEvidence, VerityResponse } from "../contracts/verity-response.js";
 
 type CheckRun = { name?: string; status?: string; conclusion?: string | null; html_url?: string; started_at?: string | null; completed_at?: string | null; app?: { name?: string } };
-type Answer = { repository: string; commit_sha: string; total_checks: number; successful: number; failed: number; pending: number; conclusion: "success" | "failure" | "pending" | "no_checks"; checks: Array<{ name: string; app: string; status: string; conclusion: string; url?: string }> };
+type Answer = { repository: string; commit_sha: string; total_checks: number; successful: number; failed: number; pending: number; conclusion: "success" | "failure" | "pending" | "inconclusive" | "no_checks"; checks: Array<{ name: string; app: string; status: string; conclusion: string; url?: string }> };
 type Options = { fetchImpl?: typeof fetch; now?: () => string };
 
 export async function verifyCodePatch(input: unknown, options: Options = {}): Promise<VerityResponse<Answer>> {
@@ -45,10 +45,11 @@ export async function verifyCodePatch(input: unknown, options: Options = {}): Pr
     conclusion: typeof run.conclusion === "string" ? run.conclusion : "pending",
     ...(typeof run.html_url === "string" ? { url: run.html_url } : {})
   }));
-  const successful = checks.filter(c => c.status === "completed" && ["success", "neutral", "skipped"].includes(c.conclusion)).length;
-  const failed = checks.filter(c => c.status === "completed" && c.conclusion !== "success" && c.conclusion !== "neutral" && c.conclusion !== "skipped").length;
-  const pending = checks.length - successful - failed;
-  const conclusion: Answer["conclusion"] = pending ? "pending" : failed ? "failure" : "success";
+  const successful = checks.filter(c => c.status === "completed" && c.conclusion === "success").length;
+  const inconclusive = checks.filter(c => c.status === "completed" && ["neutral", "skipped"].includes(c.conclusion)).length;
+  const failed = checks.filter(c => c.status === "completed" && !["success", "neutral", "skipped"].includes(c.conclusion)).length;
+  const pending = checks.length - successful - inconclusive - failed;
+  const conclusion: Answer["conclusion"] = pending ? "pending" : failed ? "failure" : inconclusive ? "inconclusive" : "success";
   const answer: Answer = { repository, commit_sha: sha, total_checks: checks.length, successful, failed, pending, conclusion, checks };
   const evidence: VerityEvidence[] = checks.filter(c => c.url).map(c => ({
     source_id: `github-check:${repository}:${sha}:${c.name}`,
@@ -59,14 +60,16 @@ export async function verifyCodePatch(input: unknown, options: Options = {}): Pr
     retrieved_at: retrievedAt,
     metadata: { status: c.status, conclusion: c.conclusion }
   }));
-  const verdict = pending ? "uncertain" : failed ? "not_found" : "confirmed";
+  const verdict = pending ? "uncertain" : failed ? "not_found" : inconclusive ? "insufficient_evidence" : "confirmed";
   return {
-    intent: "CODE_PATCH_VERIFY", verdict, confidence: pending ? 0.7 : failed ? 0.95 : 0.9,
+    intent: "CODE_PATCH_VERIFY", verdict, confidence: pending ? 0.7 : failed ? 0.95 : inconclusive ? 0 : 0.9,
     answer, evidence,
-    uncertainty: [{
-      code: "ci_checks_not_full_semantic_proof",
-      message: "This verifies reported GitHub check runs for the specified commit. It does not run code itself, guarantee checks cover all risks, or independently prove that a named defect is fixed; inspect the workflow definitions and test coverage."
-    }],
+    uncertainty: inconclusive
+      ? [{ code: "checks_did_not_all_succeed", message: "At least one completed GitHub check was neutral or skipped. Those outcomes do not establish that all checks passed." }]
+      : [{
+          code: "ci_checks_not_full_semantic_proof",
+          message: "This verifies reported GitHub check runs for the specified commit. It does not run code itself, guarantee checks cover all risks, or independently prove that a named defect is fixed; inspect the workflow definitions and test coverage."
+        }],
     retrieved_at: retrievedAt
   };
 }

@@ -354,7 +354,8 @@ function adaptCanonicalResponse(
       throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "A configured moderation classifier is required.");
     }
     const findings = rows(answer.findings);
-    const categories = [...new Set(findings.filter((finding) => finding.category !== "benign" && typeof finding.score === "number" && finding.score >= 0.5)
+    const categories = [...new Set(findings.filter((finding) => finding.category !== "benign" &&
+      (finding.flagged === true || (finding.flagged !== false && typeof finding.score === "number" && finding.score >= 0.5)))
       .map((finding) => String(finding.category)))];
     const flagged = answer.flagged === true;
     const verdict = flagged ? "Flagged" : "Safe";
@@ -457,20 +458,24 @@ function adaptCanonicalResponse(
     const checks = rows(answer.checks);
     const hasPending = localConclusion === "pending";
     const failedCheck = checks.find((check) => check.status === "completed" && !["success", "neutral", "skipped"].includes(String(check.conclusion)));
-    const successChecks = checks.filter((check) => check.status === "completed" && ["success", "neutral", "skipped"].includes(String(check.conclusion)));
+    const successChecks = checks.filter((check) => check.status === "completed" && check.conclusion === "success");
+    const inconclusiveCheck = checks.find((check) => check.status === "completed" && ["neutral", "skipped"].includes(String(check.conclusion)));
     const conclusion = hasPending
       ? "pending"
       : failedCheck
         ? (["cancelled", "timed_out", "failure"].includes(String(failedCheck.conclusion)) ? String(failedCheck.conclusion) : "failure")
-        : successChecks.length && successChecks.every((check) => check.conclusion === "skipped")
-          ? "skipped"
-          : successChecks.length && successChecks.every((check) => check.conclusion === "neutral")
-            ? "neutral"
-            : "success";
+        : inconclusiveCheck
+          ? String(inconclusiveCheck.conclusion)
+          : successChecks.length
+            ? "success"
+            : "inconclusive";
     if (localConclusion === "no_checks" || !checks.length) {
       throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "No GitHub CI check runs were available for this patch.");
     }
-    const passed = ["success", "neutral", "skipped"].includes(conclusion);
+    if ((localConclusion === "inconclusive" && !inconclusiveCheck) || conclusion === "inconclusive") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "GitHub checks did not establish a successful result for this patch.");
+    }
+    const passed = conclusion === "success";
     const commit = typeof answer.commit_sha === "string" ? answer.commit_sha : "";
     const repository = typeof answer.repository === "string" ? answer.repository : "";
     const pipeline = response.evidence.find((item) => item.url)?.url ?? `https://github.com/${repository}/actions`;
@@ -484,6 +489,24 @@ function adaptCanonicalResponse(
     }
     const matches = rows(answer.matches);
     const url = typeof answer.normalized_url === "string" ? answer.normalized_url : "";
+    if (response.verdict === "not_found" && matches.length === 0) {
+      const message = "Google Safe Browsing found no match in the queried lists at retrieval time. This is not a guarantee that the URL is safe or harmless.";
+      return {
+        ...response,
+        verdict: "uncertain",
+        confidence: 0,
+        answer: { safe: true },
+        details: {
+          provider: "Google Safe Browsing",
+          checked_url: url,
+          matches,
+          assessment: "no_match_on_checked_lists",
+          scope: "No match in the queried Google Safe Browsing lists at retrieval time; not a guarantee of safety."
+        },
+        uncertainty: [{ code: "feed_non_match_not_a_guarantee", message }],
+        safe: true
+      };
+    }
     if (response.verdict === "insufficient_evidence" || matches.length === 0) {
       const unavailable = response.verdict === "insufficient_evidence";
       return {

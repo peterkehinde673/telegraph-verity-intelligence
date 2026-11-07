@@ -16,7 +16,7 @@ const nvdRecord = (metrics = {}) => ({
   } }]
 });
 
-const metric = baseScore => [{ cvssData: { baseScore, baseSeverity: "HIGH", vectorString: "CVSS:3.1/test" } }];
+const metric = (baseScore, type = "Primary") => [{ type, cvssData: { baseScore, baseSeverity: "HIGH", vectorString: "CVSS:3.1/test" } }];
 const score = (label, value) => ({ label, score: value });
 
 test("canonical handlers dispatch and preserve legacy names; TII pulse matches remain inconclusive", async () => {
@@ -76,6 +76,27 @@ test("canonical CVSS handlers abstain when NVD has no v3.1 score and reject malf
     await assert.rejects(handlers[intent]({ cve_id: "CVE-2024-12345" }), /CVSS v3\.1/);
     await assert.rejects(handlers[intent]({ cve_id: "bad" }), /valid CVE/i);
   }
+});
+
+test("canonical CVSS handlers select the NVD primary v3.1 score even when a secondary score comes first", async () => {
+  const secondaryFirst = [
+    { type: "Secondary", cvssData: { baseScore: 2.1, baseSeverity: "LOW", vectorString: "CVSS:3.1/secondary" } },
+    { type: "Primary", cvssData: { baseScore: 8.8, baseSeverity: "HIGH", vectorString: "CVSS:3.1/primary" } }
+  ];
+  const handlers = createIntentHandlers({
+    CVE_LOOKUP: { fetchImpl: async () => Response.json(nvdRecord({ cvssMetricV31: secondaryFirst })) }
+  });
+  for (const [intent, field] of [["CVE_LOOKUP_CVSS", "cvss_score"], ["VULNERABILITY_TRIAGE_GENERAL", "cvss_base_score"]]) {
+    const result = await handlers[intent]({ cve_id: "CVE-2024-12345" });
+    assert.equal(result.answer[field], 8.8);
+  }
+});
+
+test("canonical CVSS handlers do not substitute a secondary score when NVD has no primary v3.1 score", async () => {
+  const handlers = createIntentHandlers({
+    CVE_LOOKUP: { fetchImpl: async () => Response.json(nvdRecord({ cvssMetricV31: metric(6.4, "Secondary") })) }
+  });
+  await assert.rejects(handlers.VULNERABILITY_TRIAGE_GENERAL({ cve_id: "CVE-2024-12345" }), /CVSS v3\.1/);
 });
 
 test("canonical sentiment maps polarity, mixed evidence and ties into the exact enum and signed score", async () => {

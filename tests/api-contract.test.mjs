@@ -451,14 +451,50 @@ test("canonical URL reputation reports Unknown for non-matches and counts one qu
   assert.deepEqual(validateVerityResponse(result, "URL_SAFE_GENERAL"), []);
 });
 
-test("URL_SCAN_VERDICT returns a negative boolean only for a positive Safe Browsing match", async () => {
+test("canonical code patch preserves valid neutral and skipped CI conclusions", async () => {
+  for (const conclusion of ["neutral", "skipped"]) {
+    const router = createIntentRouter({ CODE_PATCH_VERIFY: async input => ({
+      intent: "CODE_PATCH_VERIFY",
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      answer: {
+        repository: input.repository,
+        commit_sha: input.commit_sha,
+        conclusion: "inconclusive",
+        checks: [{ name: "tests", status: "completed", conclusion, url: "https://github.com/owner/project/actions/runs/1" }]
+      },
+      evidence: [{
+        source_id: "github-check:owner/project:abcdef0:tests",
+        source_type: "github-check-run",
+        title: `tests: ${conclusion}`,
+        url: "https://github.com/owner/project/actions/runs/1",
+        excerpt: `conclusion=${conclusion}`,
+        retrieved_at: "2026-11-07T00:00:00.000Z"
+      }],
+      uncertainty: [{ code: "checks_did_not_all_succeed", message: "Not all checks succeeded." }],
+      retrieved_at: "2026-11-07T00:00:00.000Z"
+    }) });
+
+    const result = await router.dispatch({
+      intent: "CODE_PATCH_VERIFY_GENERAL",
+      input: { patch: "owner/project@abcdef0" }
+    });
+    assert.equal(result.answer.conclusion, conclusion);
+    assert.equal(result.answer.passed, false);
+    assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
+  }
+});
+
+test("URL_SCAN_VERDICT scopes an empty successful lookup without claiming general safety", async () => {
   const safeRouter = createIntentRouter(createIntentHandlers({
     URL_SAFE: { lookupImpl: async () => [] }
   }));
   const safe = await safeRouter.dispatch({ intent: "URL_SCAN_VERDICT", input: { url: "https://example.com" } });
-  assert.equal(safe.verdict, "insufficient_evidence");
-  assert.equal(Object.hasOwn(safe, "safe"), false);
-  assert.match(safe.answer.summary, /does not establish that the URL is safe/i);
+  assert.equal(safe.verdict, "uncertain");
+  assert.equal(safe.safe, true);
+  assert.equal(safe.answer.safe, true);
+  assert.match(safe.uncertainty[0].message, /no match in the queried lists at retrieval time/i);
+  assert.match(safe.uncertainty[0].message, /not a guarantee/i);
   assert.deepEqual(validateVerityResponse(safe, "URL_SCAN_VERDICT"), []);
 
   const flaggedRouter = createIntentRouter(createIntentHandlers({
@@ -535,6 +571,19 @@ test("CODE_PATCH_VERIFY_GENERAL parses a repository commit reference and maps CI
   const result = await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "owner/repo@abcdef0123456789" } });
   assert.deepEqual(observed, { repository: "owner/repo", commit_sha: "abcdef0123456789" });
   assert.deepEqual(result.answer, { conclusion: "success", passed: true, commit: "abcdef0123456789", pipeline: "https://github.com/owner/repo/actions/runs/1" });
+});
+
+test("CODE_PATCH_VERIFY_GENERAL preserves a completed neutral check without marking it passed", async () => {
+  const router = createIntentRouter({ CODE_PATCH_VERIFY: async () => ({
+    intent: "CODE_PATCH_VERIFY", verdict: "insufficient_evidence", confidence: 0,
+    answer: { repository: "owner/repo", commit_sha: "abcdef0123456789", total_checks: 1, successful: 0, failed: 0, pending: 0, conclusion: "inconclusive", checks: [{ name: "CI", app: "GitHub Actions", status: "completed", conclusion: "neutral" }] },
+    evidence: [], uncertainty: [{ code: "checks_did_not_all_succeed", message: "At least one completed GitHub check was neutral or skipped." }],
+    retrieved_at: "2026-11-05T00:00:00.000Z"
+  }) });
+  const result = await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "owner/repo@abcdef0123456789" } });
+  assert.equal(result.answer.conclusion, "neutral");
+  assert.equal(result.answer.passed, false);
+  assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
 });
 
 test("canonical academic search maps titles, identifiable DOIs, returned count, and stable brief", async () => {

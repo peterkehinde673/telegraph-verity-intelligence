@@ -43,6 +43,7 @@ import { googleFactCheck } from "./providers/google-fact-check.js";
 import { readUrl } from "./providers/jina-reader.js";
 import type { ThreatIntelligenceOptions } from "./intents/threat-intelligence.js";
 import { normalizeEvidence } from "./evidence/normalize.js";
+import { classifyWithOpenAiModeration } from "./providers/openai-moderation.js";
 
 export interface IntentProviderDependencies {
   FACT_CHECK?: FactCheckOptions;
@@ -96,6 +97,11 @@ function handler(
 function defaultWebSearchOptions(): WebSearchOptions {
   const apiKey = process.env.JINA_API_KEY?.trim();
   return apiKey ? { apiKey } : {};
+}
+
+function defaultContentModerationOptions(): ContentModerationOptions {
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  return apiKey ? { classifyImpl: (text) => classifyWithOpenAiModeration(text, { apiKey }) } : {};
 }
 
 function defaultTwitterSearchOptions(): TwitterSearchOptions {
@@ -260,7 +266,7 @@ export function createIntentHandlers(
     MEDIA_AUTHENTICITY_CHECK: handler((input) => checkMediaAuthenticity(stringInput(input, "input"), providers.MEDIA_AUTHENTICITY_CHECK)),
     IMAGE_VERIFICATION: handler((input) => verifyImage(stringInput(input, "input"), providers.IMAGE_VERIFICATION)),
     VIDEO_VERIFICATION: handler((input) => verifyVideo(stringInput(input, "input"), providers.VIDEO_VERIFICATION)),
-    CONTENT_MODERATION: handler((input) => moderateContent(stringInput(input, "text"), providers.CONTENT_MODERATION)),
+    CONTENT_MODERATION: handler((input) => moderateContent(stringInput(input, "text"), providers.CONTENT_MODERATION ?? defaultContentModerationOptions())),
     URL_SCAN: handler((input) => objectInput(input).__canonical_url_verdict === true
       ? checkUrlSafe(stringInput(input, "url"), providers.URL_SAFE)
       : scanUrl(stringInput(input, "url"), providers.URL_SCAN)),
