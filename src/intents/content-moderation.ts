@@ -15,6 +15,7 @@ export interface ModerationFinding {
   category: ModerationCategory;
   score: number;
   rationale: string;
+  flagged?: boolean;
 }
 
 export interface ContentModerationAnswer {
@@ -75,7 +76,7 @@ export async function moderateContent(
       ...finding,
       score: clampScore(finding.score)
     }));
-    const flagged = findings.some((finding) => finding.category !== "benign" && finding.score >= 0.5);
+    const flagged = findings.some((finding) => finding.category !== "benign" && (finding.flagged ?? finding.score >= 0.5));
     const highestScore = findings.reduce((highest, finding) => Math.max(highest, finding.score), 0);
 
     return {

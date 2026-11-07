@@ -31,3 +31,17 @@ test("CODE_PATCH_VERIFY distinguishes pending checks and rejects invalid identif
   assert.equal(pending.answer.pending, 1);
   assert.equal(invalid.verdict, "rejected");
 });
+
+test("CODE_PATCH_VERIFY does not treat neutral or skipped checks as successful test results", async () => {
+  for (const conclusion of ["neutral", "skipped"]) {
+    const result = await verifyCodePatch({ repository: "owner/project", commit_sha: "abcdef0" }, {
+      fetchImpl: async () => new Response(JSON.stringify({ check_runs: [
+        { name: "tests", status: "completed", conclusion, html_url: "https://github.com/owner/project/actions/runs/1" }
+      ] }), { status: 200 })
+    });
+    assert.equal(result.verdict, "insufficient_evidence");
+    assert.equal(result.answer.conclusion, "inconclusive");
+    assert.equal(result.answer.successful, 0);
+    assert.match(result.uncertainty[0].message, /neutral or skipped/);
+  }
+});
