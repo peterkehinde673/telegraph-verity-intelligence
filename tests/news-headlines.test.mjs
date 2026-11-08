@@ -33,6 +33,40 @@ test("news headlines applies the configured result limit", async () => {
   assert.equal(result.answer.headlines.length, 1);
 });
 
+test("news headlines drops malformed and duplicate records and normalizes publication dates", async () => {
+  const result = await newsHeadlines("technology", {
+    fetchImpl: async () => [
+      { title: " Valid headline ", url: "https://news.example/story#top", source_id: " story:1 ", published_at: "2026-10-05T20:00:00Z" },
+      { title: "Duplicate", url: "https://news.example/story#comments", source_id: "story:1-duplicate" },
+      { title: "Unsafe URL", url: "javascript:alert(1)", source_id: "story:2" },
+      { title: "Credential URL", url: "https://user:pass@news.example/story", source_id: "story:3" },
+      { title: "Missing provenance", url: "https://news.example/story-2", source_id: " " }
+    ]
+  });
+
+  assert.equal(result.verdict, "confirmed");
+  assert.deepEqual(result.answer.headlines, [{
+    title: "Valid headline",
+    url: "https://news.example/story",
+    source_id: "story:1",
+    published_at: "2026-10-05T20:00:00.000Z"
+  }]);
+  assert.equal(result.evidence.length, 1);
+});
+
+test("news headlines uses a safe default when result limit is not finite", async () => {
+  const result = await newsHeadlines("technology", {
+    max_results: Number.NaN,
+    fetchImpl: async () => Array.from({ length: 12 }, (_, index) => ({
+      title: `Headline ${index}`,
+      url: `https://news.example/${index}`,
+      source_id: `story:${index}`
+    }))
+  });
+
+  assert.equal(result.answer.headlines.length, 10);
+});
+
 test("news headlines abstains when no headlines are returned", async () => {
   const result = await newsHeadlines("unknown", {
     fetchImpl: async () => []

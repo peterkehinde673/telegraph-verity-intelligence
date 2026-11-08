@@ -35,3 +35,13 @@ test("public news adapter extracts RSS headlines", async () => {
     assert.equal(result[0]?.source_id, "google-news:https://example.com/news");
   } finally { globalThis.fetch = original; }
 });
+
+test("public news adapter preserves headlines with invalid dates and decodes numeric XML entities", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response("<rss><channel><item><title>Research &#8212; update</title><link>https://example.com/news</link><pubDate>not a real date</pubDate></item></channel></rss>", { status: 200 });
+  try {
+    const result = await googleNewsRss("example");
+    assert.equal(result[0]?.title, "Research — update");
+    assert.equal(result[0]?.published_at, null);
+  } finally { globalThis.fetch = original; }
+});

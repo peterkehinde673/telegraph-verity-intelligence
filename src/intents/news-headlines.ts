@@ -13,6 +13,8 @@ export interface NewsHeadlinesAnswer {
   headlines: NewsHeadline[];
 }
 
+type NormalizedHeadline = NewsHeadline & { source_type?: string; excerpt?: string | null };
+
 export interface NewsHeadlinesOptions {
   fetchImpl?: (topic: string) => Promise<Array<{
     title: string;
@@ -24,6 +26,46 @@ export interface NewsHeadlinesOptions {
   }>>;
   now?: () => string;
   max_results?: number;
+}
+
+function normalizeHeadlines(raw: unknown): NormalizedHeadline[] {
+  if (!Array.isArray(raw)) return [];
+  const seenUrls = new Set<string>();
+  const normalized: NormalizedHeadline[] = [];
+  for (const candidate of raw) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+    const item = candidate as Record<string, unknown>;
+    const title = typeof item.title === "string" ? item.title.trim() : "";
+    const sourceId = typeof item.source_id === "string" ? item.source_id.trim() : "";
+    if (typeof item.url !== "string") continue;
+    let url: URL;
+    try {
+      url = new URL(item.url);
+    } catch {
+      continue;
+    }
+    if (!title || !sourceId || (url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) continue;
+    url.hash = "";
+    const normalizedUrl = url.toString();
+    if (seenUrls.has(normalizedUrl)) continue;
+    seenUrls.add(normalizedUrl);
+    const publishedAt = typeof item.published_at === "string" && Number.isFinite(Date.parse(item.published_at))
+      ? new Date(item.published_at).toISOString()
+      : null;
+    normalized.push({
+      title,
+      url: normalizedUrl,
+      source_id: sourceId,
+      published_at: publishedAt,
+      ...(typeof item.source_type === "string" && item.source_type.trim() ? { source_type: item.source_type.trim() } : {}),
+      excerpt: typeof item.excerpt === "string" && item.excerpt.trim() ? item.excerpt.trim() : null
+    });
+  }
+  return normalized;
+}
+
+function resultLimit(value: number | undefined): number {
+  return Number.isFinite(value) ? Math.min(50, Math.max(1, Math.floor(value!))) : 10;
 }
 
 export async function newsHeadlines(
@@ -62,8 +104,8 @@ export async function newsHeadlines(
 
   try {
     const raw = await options.fetchImpl(normalized);
-    const limit = Math.max(1, Math.floor(options.max_results ?? 10));
-    const selected = raw.slice(0, limit);
+    if (!Array.isArray(raw)) throw new Error("invalid_headlines_response");
+    const selected = normalizeHeadlines(raw).slice(0, resultLimit(options.max_results));
 
     const evidence = selected.map((item) => normalizeEvidence({
       source_id: item.source_id,

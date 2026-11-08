@@ -87,6 +87,22 @@ test("news search bounds the result limit", async () => {
   assert.equal(result.answer.results.length, 1);
 });
 
+test("news search removes duplicate links and normalizes article fields", async () => {
+  const result = await newsSearch("topic", {
+    searchImpl: async () => [
+      { title: " Story ", url: "https://news.example/story#top", source_id: " source:1 ", published_at: "2026-10-10T12:00:00Z" },
+      { title: "Duplicate", url: "https://news.example/story#comments", source_id: "source:2" },
+      { title: "Invalid date", url: "https://news.example/other", source_id: "source:3", published_at: "not-a-date" }
+    ]
+  });
+
+  assert.equal(result.answer.results.length, 2);
+  assert.equal(result.answer.results[0].title, "Story");
+  assert.equal(result.answer.results[0].url, "https://news.example/story");
+  assert.equal(result.answer.results[0].published_at, "2026-10-10T12:00:00.000Z");
+  assert.equal(result.answer.results[1].published_at, null);
+});
+
 test("news search sanitizes provider failures", async () => {
   const result = await newsSearch("topic", {
     searchImpl: async () => { throw new Error("private token super-secret"); }

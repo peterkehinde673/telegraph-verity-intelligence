@@ -59,8 +59,8 @@ export async function lookupEmailDnsRecord(
       })], uncertainty: [], retrieved_at: retrievedAt };
     }
     if (code === "ENOTFOUND" || code === "EAI_NONAME") {
-      return { intent: "EMAIL_SECURITY", verdict: "not_found", confidence: 1, answer, evidence: [normalizeEvidence({
-        source_id: `dns:${recordType}:${normalizedDomain}:nxdomain`, source_type: "dns", title: `DNS name ${normalizedDomain} was not found`, url: `dns://${normalizedDomain}`, retrieved_at: retrievedAt
+      return { intent: "EMAIL_SECURITY", verdict: "not_found", confidence: 1, answer: { ...answer, lookup_ok: true }, evidence: [normalizeEvidence({
+        source_id: `dns:${recordType}:${normalizedDomain}:nxdomain`, source_type: "dns", title: `DNS returned NXDOMAIN for ${normalizedDomain}`, excerpt: "The lookup completed successfully; the requested DNS name does not exist.", url: `dns://${normalizedDomain}`, retrieved_at: retrievedAt
       })], uncertainty: [], retrieved_at: retrievedAt };
     }
     return { intent: "EMAIL_SECURITY", verdict: "insufficient_evidence", confidence: 0, answer, evidence: [], uncertainty: [{

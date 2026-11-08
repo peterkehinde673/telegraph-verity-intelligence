@@ -7,6 +7,7 @@ export interface NewsSearchResult {
   excerpt: string | null;
   source_id: string;
   published_at: string | null;
+  source_type?: string;
 }
 
 export interface NewsSearchAnswer {
@@ -25,6 +26,49 @@ export interface NewsSearchOptions {
   }>>;
   now?: () => string;
   max_results?: number;
+}
+
+function validArticleUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return null;
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeArticles(raw: unknown): NewsSearchResult[] {
+  if (!Array.isArray(raw)) return [];
+  const seenUrls = new Set<string>();
+  const normalized: NewsSearchResult[] = [];
+  for (const candidate of raw) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+    const item = candidate as Record<string, unknown>;
+    const title = typeof item.title === "string" ? item.title.trim() : "";
+    const sourceId = typeof item.source_id === "string" ? item.source_id.trim() : "";
+    const url = validArticleUrl(item.url);
+    if (!title || !sourceId || !url || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+    const publishedAt = typeof item.published_at === "string" && Number.isFinite(Date.parse(item.published_at))
+      ? new Date(item.published_at).toISOString()
+      : null;
+    normalized.push({
+      title,
+      url,
+      source_id: sourceId,
+      ...(typeof item.source_type === "string" && item.source_type.trim() ? { source_type: item.source_type.trim() } : {}),
+      excerpt: typeof item.excerpt === "string" && item.excerpt.trim() ? item.excerpt.trim() : null,
+      published_at: publishedAt
+    });
+  }
+  return normalized;
+}
+
+function resultLimit(value: number | undefined): number {
+  return Number.isFinite(value) ? Math.min(50, Math.max(1, Math.floor(value!))) : 10;
 }
 
 export async function newsSearch(
@@ -61,14 +105,9 @@ export async function newsSearch(
 
   try {
     const raw = await options.searchImpl(normalized);
-    const configuredLimit = options.max_results ?? 10;
-    const limit = Number.isFinite(configuredLimit) ? Math.min(50, Math.max(1, Math.floor(configuredLimit))) : 10;
-    const selected = raw.filter((item) =>
-      item !== null && typeof item === "object" &&
-      typeof item.title === "string" && item.title.trim() !== "" &&
-      typeof item.url === "string" && /^https?:\/\//i.test(item.url) &&
-      typeof item.source_id === "string" && item.source_id.trim() !== ""
-    ).slice(0, limit);
+    if (!Array.isArray(raw)) throw new Error("invalid_news_response");
+    const limit = resultLimit(options.max_results);
+    const selected = normalizeArticles(raw).slice(0, limit);
 
     const evidence = selected.map((item) => normalizeEvidence({
       source_id: item.source_id,

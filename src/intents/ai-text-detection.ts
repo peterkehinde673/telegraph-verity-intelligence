@@ -20,10 +20,20 @@ export interface AiTextDetectionOptions {
   now?: () => string;
 }
 
-function normalizeProbability(value: number | null): number | null {
-  if (value === null) return null;
-  if (!Number.isFinite(value)) return null;
-  return Math.min(1, Math.max(0, value));
+function validProbability(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function unavailable(text: string, retrievedAt: string, code: string, message: string): VerityResponse<AiTextDetectionAnswer> {
+  return {
+    intent: "AI_TEXT_DETECTION",
+    verdict: "insufficient_evidence",
+    confidence: 0,
+    answer: { text, signal: "indeterminate", ai_probability: null, indicators: [] },
+    evidence: [],
+    uncertainty: [{ code, message }],
+    retrieved_at: retrievedAt
+  };
 }
 
 export async function detectAiText(
@@ -62,8 +72,25 @@ export async function detectAiText(
 
   try {
     const detection = await options.detectImpl(normalized);
-    const probability = normalizeProbability(detection.ai_probability);
-    const sourceId = detection.source_id ?? "ai-text-detector";
+    if (!detection || !["ai_likely", "human_likely", "indeterminate"].includes(detection.signal) ||
+        !Array.isArray(detection.indicators) ||
+        (detection.signal !== "indeterminate" && !validProbability(detection.ai_probability)) ||
+        (detection.signal === "indeterminate" && detection.ai_probability !== null && !validProbability(detection.ai_probability))) {
+      return unavailable(normalized, retrievedAt, "ai_detector_invalid_response", "The configured AI-text detector returned an invalid signal or probability.");
+    }
+    const probability = validProbability(detection.ai_probability) ? detection.ai_probability : null;
+    const indicators = detection.indicators
+      .filter((indicator): indicator is string => typeof indicator === "string" && indicator.trim().length > 0)
+      .slice(0, 20)
+      .map(indicator => indicator.trim().slice(0, 500));
+    const sourceId = typeof detection.source_id === "string" && detection.source_id.trim()
+      ? detection.source_id.trim()
+      : "ai-text-detector";
+    const confidence = detection.signal === "ai_likely"
+      ? probability ?? 0
+      : detection.signal === "human_likely"
+        ? 1 - (probability ?? 1)
+        : 0;
 
     return {
       intent: "AI_TEXT_DETECTION",
@@ -73,14 +100,14 @@ export async function detectAiText(
           : detection.signal === "human_likely"
             ? "confirmed"
             : "insufficient_evidence",
-      confidence: probability ?? 0,
+      confidence,
       answer: {
         text: normalized,
         signal: detection.signal,
         ai_probability: probability,
-        indicators: detection.indicators
+        indicators
       },
-      evidence: detection.indicators.map((indicator, index) => normalizeEvidence({
+      evidence: indicators.map((indicator, index) => normalizeEvidence({
         source_id: sourceId + ":" + index,
         source_type: "ai-text-detection",
         title: "AI-text detection indicator",
@@ -99,18 +126,7 @@ export async function detectAiText(
             }],
       retrieved_at: retrievedAt
     };
-  } catch (error) {
-    return {
-      intent: "AI_TEXT_DETECTION",
-      verdict: "insufficient_evidence",
-      confidence: 0,
-      answer: { text: normalized, signal: "indeterminate", ai_probability: null, indicators: [] },
-      evidence: [],
-      uncertainty: [{
-        code: "ai_detector_failed",
-        message: error instanceof Error ? error.message : "AI-text detection failed."
-      }],
-      retrieved_at: retrievedAt
-    };
+  } catch {
+    return unavailable(normalized, retrievedAt, "ai_detector_failed", "The configured AI-text detector could not be reached or returned invalid output.");
   }
 }

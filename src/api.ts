@@ -476,16 +476,16 @@ function adaptCanonicalResponse(
           : successChecks.length
             ? "success"
             : "inconclusive";
-    if (localConclusion === "no_checks" || !checks.length) {
-      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "No GitHub CI check runs were available for this patch.");
-    }
-    if ((localConclusion === "inconclusive" && !inconclusiveCheck) || conclusion === "inconclusive") {
-      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "GitHub checks did not establish a successful result for this patch.");
-    }
-    const passed = conclusion === "success";
     const commit = typeof answer.commit_sha === "string" ? answer.commit_sha : "";
     const repository = typeof answer.repository === "string" ? answer.repository : "";
     const pipeline = response.evidence.find((item) => item.url)?.url ?? `https://github.com/${repository}/actions`;
+    const evidenceUnavailable = localConclusion === "no_checks" || !checks.length ||
+      ((localConclusion === "inconclusive" && !inconclusiveCheck) || conclusion === "inconclusive");
+    if (evidenceUnavailable) {
+      const canonicalAnswer = { conclusion: "inconclusive", passed: false, commit, pipeline };
+      return { ...response, answer: canonicalAnswer, details: answer, ...canonicalAnswer };
+    }
+    const passed = conclusion === "success";
     const canonicalAnswer = { conclusion, passed, commit, pipeline };
     return { ...response, answer: canonicalAnswer, details: answer, ...canonicalAnswer };
   }
@@ -585,7 +585,7 @@ function adaptCanonicalResponse(
   }
 
   if (intent === "EMAIL_SECURITY_GENERAL") {
-    if (response.verdict === "rejected" || response.verdict === "insufficient_evidence") {
+    if (response.verdict === "rejected") {
       throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The requested DNS record lookup could not be completed.");
     }
     const lookupOk = answer.lookup_ok === true;

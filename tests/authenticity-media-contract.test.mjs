@@ -25,7 +25,7 @@ test("authenticity detectors abstain when no provider is configured", async () =
   assert.equal(media.confidence, 0);
 });
 
-test("AI-text probabilities are normalized and detector provenance is preserved", async () => {
+test("AI-text probabilities are range-checked and detector provenance is preserved", async () => {
   const result = await detectAiText("sample", {
     now,
     detectImpl: async () => ({
@@ -35,10 +35,10 @@ test("AI-text probabilities are normalized and detector provenance is preserved"
       source_id: "detector:test"
     })
   });
-  assert.equal(result.verdict, "likely");
-  assert.equal(result.confidence, 1);
-  assert.equal(result.answer.ai_probability, 1);
-  assert.equal(result.evidence[0]?.source_id, "detector:test:0");
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.confidence, 0);
+  assert.equal(result.answer.ai_probability, null);
+  assert.equal(result.uncertainty[0]?.code, "ai_detector_invalid_response");
 });
 
 test("deepfake detector normalizes negative probabilities without claiming certainty", async () => {
