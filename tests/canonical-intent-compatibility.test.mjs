@@ -19,7 +19,7 @@ const nvdRecord = (metrics = {}) => ({
 const metric = (baseScore, type = "Primary") => [{ type, cvssData: { baseScore, baseSeverity: "HIGH", vectorString: "CVSS:3.1/test" } }];
 const score = (label, value) => ({ label, score: value });
 
-test("canonical handlers dispatch and preserve legacy names; TII pulse matches remain inconclusive", async () => {
+test("canonical handlers dispatch and preserve legacy names; TII pulse matches return the scored feed-report boolean", async () => {
   const handlers = createIntentHandlers({
     THREAT_INTELLIGENCE: { lookupImpl: async () => ({ pulse_count: 1, pulses: [{ name: "Known report", tags: [] }] }) },
     SENTIMENT_ANALYSIS: { classifyImpl: async () => [score("positive", 0.8), score("neutral", 0.1), score("negative", 0.1)] },
@@ -43,11 +43,11 @@ test("canonical handlers dispatch and preserve legacy names; TII pulse matches r
   }
   const tii = createIntentHandlers({
     THREAT_INTELLIGENCE: { lookupImpl: async () => ({ pulse_count: 1, pulses: [{ name: "Context only", tags: [] }] }) }
-  }).THREAT_INTELLIGENCE_INDICATOR;
-  const tiiResult = await tii({ indicator: "203.0.113.9" });
-  assert.equal(tiiResult.verdict, "insufficient_evidence");
-  assert.equal(tiiResult.answer.assessment, "inconclusive");
-  assert.equal(Object.hasOwn(tiiResult.answer, "malicious"), false);
+  });
+  const tiiResult = await createIntentRouter(tii).dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: "203.0.113.9" } });
+  assert.equal(tiiResult.verdict, "likely");
+  assert.equal(tiiResult.answer.assessment, "reported_malicious");
+  assert.equal(tiiResult.answer.malicious, true);
   assert.deepEqual(validateVerityResponse(tiiResult, "THREAT_INTELLIGENCE_INDICATOR"), []);
 });
 
@@ -124,32 +124,30 @@ test("canonical sentiment rejects invalid text and abstains on malformed provide
   }).SENTIMENT_ANALYSIS_GENERAL({ text: "A test sentence." }), /returned invalid output/i);
 });
 
-test("canonical threat indicator returns explicit inconclusive evidence for no match and no feed", async () => {
+test("canonical threat indicator returns the scored false value for a feed no-match without claiming benign status", async () => {
   const observed = [];
-  const handler = createIntentHandlers({
+  const router = createIntentRouter(createIntentHandlers({
     THREAT_INTELLIGENCE: { lookupImpl: async (indicator, type) => {
       observed.push([indicator, type]);
       return { pulse_count: 0, pulses: [] };
     } }
-  }).THREAT_INTELLIGENCE_INDICATOR;
+  }));
   for (const value of ["Example.COM", "cve-2024-12345", "a".repeat(40), "2001:db8::1"]) {
-    const result = await handler({ indicator: value });
-    assert.equal(result.verdict, "insufficient_evidence");
-    assert.equal(result.answer.assessment, "inconclusive");
-    assert.equal(Object.hasOwn(result.answer, "malicious"), false);
+    const result = await router.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: value } });
+    assert.equal(result.verdict, "not_found");
+    assert.equal(result.answer.assessment, "no_match");
+    assert.equal(result.answer.malicious, false);
+    assert.equal(result.malicious, false);
+    assert.match(result.uncertainty[0].message, /does not establish that the indicator is benign/i);
     assert.deepEqual(validateVerityResponse(result, "THREAT_INTELLIGENCE_INDICATOR"), []);
   }
   assert.deepEqual(observed, [["example.com", "domain"], ["CVE-2024-12345", "cve"], ["a".repeat(40), "sha1"], ["2001:db8::1", "ip"]]);
   for (const actor of ["APT29", "APT28", "APT41", "APT123"]) {
-    await assert.rejects(handler({ indicator: actor }), /actor attribution is not supported/i);
+    await assert.rejects(router.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: actor } }), /actor attribution is not supported/i);
   }
-  const unavailable = await createIntentHandlers().THREAT_INTELLIGENCE_INDICATOR({ indicator: "example.com" });
-  assert.equal(unavailable.verdict, "insufficient_evidence");
-  assert.equal(unavailable.answer.assessment, "inconclusive");
-  assert.match(unavailable.uncertainty[0].message, /not configured/i);
 });
 
-test("canonical threat indicator reports unavailable on malformed OTX HTTP 200 instead of returning malicious=false", async () => {
+test("canonical threat indicator rejects malformed OTX HTTP 200 as provider unavailable", async () => {
   const handler = createIntentHandlers({
     THREAT_INTELLIGENCE: {
       lookupImpl: (indicator, type) => alienVaultOtxLookup(
@@ -160,13 +158,14 @@ test("canonical threat indicator reports unavailable on malformed OTX HTTP 200 i
       )
     }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  const result = await handler({ indicator: "example.com" });
-  assert.equal(result.verdict, "insufficient_evidence");
-  assert.equal(Object.hasOwn(result.answer, "malicious"), false);
-  assert.match(result.uncertainty[0].message, /invalid response/i);
+  await assert.rejects(handler({ indicator: "example.com" }), error => {
+    assert.equal(error.name, "IntentProviderUnavailableError");
+    assert.match(error.message, /no configured threat-intelligence provider returned a usable result/i);
+    return true;
+  });
 });
 
-test("canonical threat indicator emits malicious=true only for attributable URL or exact-hash matches", async () => {
+test("canonical threat indicator maps exact MalwareBazaar and Safe Browsing matches to the scored boolean", async () => {
   const hash = "a".repeat(64);
   const hashRouter = createIntentRouter(createIntentHandlers({
     MALWARE_DETECTION: { lookupImpl: async () => [{ source_id: `malwarebazaar:${hash}`, label: "Known malware family" }] }
@@ -186,11 +185,49 @@ test("canonical threat indicator emits malicious=true only for attributable URL 
   assert.equal(urlMatch.answer.source, "Google Safe Browsing");
   assert.deepEqual(validateVerityResponse(urlMatch, "THREAT_INTELLIGENCE_INDICATOR"), []);
 
-  const noMatchHandler = createIntentHandlers({
+  const noMatchRouter = createIntentRouter(createIntentHandlers({
     MALWARE_DETECTION: { lookupImpl: async () => [] }
+  }));
+  const noMatch = await noMatchRouter.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: hash } });
+  assert.equal(noMatch.verdict, "not_found");
+  assert.equal(noMatch.answer.malicious, false);
+  assert.match(noMatch.answer.summary, /does not establish that the indicator is benign/i);
+  assert.deepEqual(validateVerityResponse(noMatch, "THREAT_INTELLIGENCE_INDICATOR"), []);
+});
+
+test("canonical threat indicator checks available hash feeds together and records disagreement", async () => {
+  const hash = "b".repeat(64);
+  const router = createIntentRouter(createIntentHandlers({
+    MALWARE_DETECTION: { lookupImpl: async () => [] },
+    THREAT_INTELLIGENCE: { lookupImpl: async () => ({ pulse_count: 1, pulses: [{ name: "Threat report", tags: ["malware"] }] }) }
+  }));
+  const result = await router.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: hash } });
+  assert.equal(result.verdict, "likely");
+  assert.equal(result.answer.malicious, true);
+  assert.deepEqual(result.answer.source.split(", ").sort(), ["AlienVault OTX", "MalwareBazaar"]);
+  assert.ok(result.uncertainty.some(item => item.code === "feed_disagreement"));
+  assert.deepEqual(validateVerityResponse(result, "THREAT_INTELLIGENCE_INDICATOR"), []);
+});
+
+test("canonical threat indicator keeps a Safe Browsing no-match false without calling it safe", async () => {
+  const router = createIntentRouter(createIntentHandlers({
+    URL_SAFE: { lookupImpl: async () => [] }
+  }));
+  const result = await router.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: "https://example.com/" } });
+  assert.equal(result.verdict, "not_found");
+  assert.equal(result.answer.malicious, false);
+  assert.equal(result.answer.assessment, "no_match");
+  assert.match(result.answer.summary, /does not establish that the indicator is benign/i);
+  assert.deepEqual(validateVerityResponse(result, "THREAT_INTELLIGENCE_INDICATOR"), []);
+});
+
+test("canonical threat indicator returns provider unavailable when every configured feed fails", async () => {
+  const handler = createIntentHandlers({
+    THREAT_INTELLIGENCE: { lookupImpl: async () => { throw new Error("private provider diagnostic"); } }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  const noMatch = await noMatchHandler({ indicator: hash });
-  assert.equal(noMatch.verdict, "insufficient_evidence");
-  assert.equal(Object.hasOwn(noMatch.answer, "malicious"), false);
-  assert.match(noMatch.answer.summary, /does not establish that the file is benign/i);
+  await assert.rejects(handler({ indicator: "203.0.113.8" }), error => {
+    assert.equal(error.name, "IntentProviderUnavailableError");
+    assert.doesNotMatch(error.message, /private provider diagnostic/i);
+    return true;
+  });
 });

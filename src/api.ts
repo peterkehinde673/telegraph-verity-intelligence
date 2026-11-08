@@ -15,6 +15,13 @@ export class IntentRequestRejectedError extends Error {
   }
 }
 
+export class IntentProviderUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IntentProviderUnavailableError";
+  }
+}
+
 export type IntentHandler = (
   input: unknown
 ) => Promise<VerityResponse>;

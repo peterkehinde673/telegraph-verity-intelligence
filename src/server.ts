@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { createIntentRouter, IntentRequestRejectedError, readJsonBody, requestToIntentRequest, sendJson } from "./api.js";
+import { createIntentRouter, IntentProviderUnavailableError, IntentRequestRejectedError, readJsonBody, requestToIntentRequest, sendJson } from "./api.js";
 import { loadConfig } from "./config.js";
 import { VERITY_INTENTS } from "./intents/catalogue.js";
 import { INTENT_HANDLERS } from "./intent-handlers.js";
@@ -93,6 +93,10 @@ const server = createServer(async (request, response) => {
 
       sendJson(response, 200, result);
     } catch (error) {
+      if (error instanceof IntentProviderUnavailableError) {
+        sendJson(response, 503, { error: "provider_unavailable", message: error.message });
+        return;
+      }
       if (error instanceof IntentRequestRejectedError) {
         sendJson(response, 422, { error: "request_rejected", message: error.message });
         return;
