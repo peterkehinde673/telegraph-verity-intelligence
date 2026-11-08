@@ -84,7 +84,25 @@ export async function crossrefSearch(query: string) {
 }
 
 function xmlEntities(value: string): string {
-  return value.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+  return value
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&#(x[\da-f]+|\d+);/gi, (entity, encoded: string) => {
+      const codePoint = encoded[0]?.toLowerCase() === "x"
+        ? Number.parseInt(encoded.slice(1), 16)
+        : Number.parseInt(encoded, 10);
+      if (!Number.isInteger(codePoint) || codePoint < 1 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return entity;
+      return String.fromCodePoint(codePoint);
+    });
+}
+
+function rssDate(value: string | null): string | null {
+  if (!value) return null;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }
 
 export async function googleNewsRss(topic: string) {
@@ -109,7 +127,7 @@ export async function googleNewsRss(topic: string) {
       title: title ? xmlEntities(title) : "Untitled headline",
       url: link ? xmlEntities(link) : "",
       source_id: `google-news:${link ?? title ?? "unknown"}`,
-      published_at: pubDate ? new Date(pubDate).toISOString() : null,
+      published_at: rssDate(pubDate),
       source_type: "news-rss"
     };
   }).filter((item) => item.url);

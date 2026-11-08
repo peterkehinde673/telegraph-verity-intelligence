@@ -30,6 +30,7 @@ test("AI text detection reports a human-likely signal without claiming authorshi
 
   assert.equal(result.verdict, "confirmed");
   assert.equal(result.answer.signal, "human_likely");
+  assert.equal(result.confidence, 0.92);
   assert.match(result.uncertainty[0]?.code ?? "", /authorship/);
 });
 
@@ -46,7 +47,7 @@ test("AI text detection abstains on an indeterminate detector result", async () 
   assert.equal(result.confidence, 0);
 });
 
-test("AI text detection clamps an out-of-range probability", async () => {
+test("AI text detection rejects an out-of-range probability instead of clamping it", async () => {
   const result = await detectAiText("sample", {
     detectImpl: async () => ({
       signal: "ai_likely",
@@ -55,8 +56,10 @@ test("AI text detection clamps an out-of-range probability", async () => {
     })
   });
 
-  assert.equal(result.answer.ai_probability, 1);
-  assert.equal(result.confidence, 1);
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.answer.signal, "indeterminate");
+  assert.equal(result.answer.ai_probability, null);
+  assert.equal(result.uncertainty[0]?.code, "ai_detector_invalid_response");
 });
 
 test("AI text detection rejects empty content before calling the detector", async () => {

@@ -407,12 +407,26 @@ test("canonical email DNS lookup maps NOERROR and NXDOMAIN without hiding resolv
     EMAIL_SECURITY: { resolveImpl: async () => { throw Object.assign(new Error("not found"), { code: "ENOTFOUND" }); } }
   }));
   const missing = await absent.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "missing.example", record_type: "MX" } });
-  assert.equal(missing.answer.lookup_ok, false);
+  assert.equal(missing.answer.lookup_ok, true);
+  assert.equal(missing.verdict, "not_found");
+  assert.deepEqual(validateVerityResponse(missing, "EMAIL_SECURITY_GENERAL"), []);
+
+  const noData = createIntentRouter(createIntentHandlers({
+    EMAIL_SECURITY: { resolveImpl: async () => { throw Object.assign(new Error("no data"), { code: "ENODATA" }); } }
+  }));
+  const noRecord = await noData.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "example.com", record_type: "MX" } });
+  assert.equal(noRecord.answer.lookup_ok, true);
+  assert.equal(noRecord.verdict, "confirmed");
+  assert.deepEqual(validateVerityResponse(noRecord, "EMAIL_SECURITY_GENERAL"), []);
 
   const outage = createIntentRouter(createIntentHandlers({
     EMAIL_SECURITY: { resolveImpl: async () => { throw Object.assign(new Error("temporary"), { code: "EAI_AGAIN" }); } }
   }));
-  await assert.rejects(outage.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "example.com", record_type: "MX" } }), /authoritative success/);
+  const failedLookup = await outage.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "example.com", record_type: "MX" } });
+  assert.equal(failedLookup.verdict, "insufficient_evidence");
+  assert.equal(failedLookup.answer.lookup_ok, false);
+  assert.equal(failedLookup.lookup_ok, false);
+  assert.deepEqual(validateVerityResponse(failedLookup, "EMAIL_SECURITY_GENERAL"), []);
 });
 
 test("SLA and regression routes report unavailable evidence without inventing scored values", async () => {
@@ -583,6 +597,41 @@ test("CODE_PATCH_VERIFY_GENERAL preserves a completed neutral check without mark
   const result = await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "owner/repo@abcdef0123456789" } });
   assert.equal(result.answer.conclusion, "neutral");
   assert.equal(result.answer.passed, false);
+  assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
+});
+
+test("CODE_PATCH_VERIFY_GENERAL returns an inconclusive schema-valid answer when GitHub has no checks", async () => {
+  const router = createIntentRouter({ CODE_PATCH_VERIFY: async input => ({
+    intent: "CODE_PATCH_VERIFY",
+    verdict: "insufficient_evidence",
+    confidence: 0,
+    answer: {
+      repository: input.repository,
+      commit_sha: input.commit_sha,
+      total_checks: 0,
+      successful: 0,
+      failed: 0,
+      pending: 0,
+      conclusion: "no_checks",
+      checks: []
+    },
+    evidence: [],
+    uncertainty: [{ code: "no_check_runs", message: "No GitHub check runs were found for this commit." }],
+    retrieved_at: "2026-11-08T00:00:00.000Z"
+  }) });
+
+  const result = await router.dispatch({
+    intent: "CODE_PATCH_VERIFY_GENERAL",
+    input: { patch: "owner/project@abcdef0123456789" }
+  });
+
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.deepEqual(result.answer, {
+    conclusion: "inconclusive",
+    passed: false,
+    commit: "abcdef0123456789",
+    pipeline: "https://github.com/owner/project/actions"
+  });
   assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
 });
 
