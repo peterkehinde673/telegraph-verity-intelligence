@@ -59,11 +59,11 @@ test("the HTTP endpoint rejects canonical requests when evidence is unavailable"
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ intent: "THREAT_INTELLIGENCE_INDICATOR", indicator: "example.com" })
     });
-    assert.equal(threatResponse.status, 200);
+    assert.equal(threatResponse.status, 503);
     const threatPayload = await threatResponse.json();
-    assert.equal(threatPayload.verdict, "insufficient_evidence");
-    assert.equal(threatPayload.answer.assessment, "inconclusive");
-    assert.equal(Object.hasOwn(threatPayload, "malicious"), false);
+    assert.equal(threatPayload.error, "provider_unavailable");
+    assert.match(threatPayload.message, /No threat-intelligence provider is configured/i);
+    assert.equal(Object.hasOwn(threatPayload, "answer"), false);
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise(resolve => child.once("exit", resolve));
