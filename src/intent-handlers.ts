@@ -44,6 +44,7 @@ import { readUrl } from "./providers/jina-reader.js";
 import type { ThreatIntelligenceOptions } from "./intents/threat-intelligence.js";
 import { normalizeEvidence } from "./evidence/normalize.js";
 import { classifyWithOpenAiModeration } from "./providers/openai-moderation.js";
+import { pangramDetect } from "./providers/pangram.js";
 
 export interface IntentProviderDependencies {
   FACT_CHECK?: FactCheckOptions;
@@ -112,6 +113,11 @@ function defaultTwitterSearchOptions(): TwitterSearchOptions {
 function defaultSentimentAnalysisOptions(): SentimentAnalysisOptions {
   const token = process.env.HF_TOKEN?.trim();
   return token ? { token } : {};
+}
+
+function defaultAiTextDetectionOptions(): AiTextDetectionOptions {
+  const apiKey = process.env.PANGRAM_API_KEY?.trim();
+  return apiKey ? { detectImpl: (text) => pangramDetect(text, { apiKey }) } : {};
 }
 
 function defaultEthereumRpcOptions(): OnchainMetricVerifyOptions {
@@ -261,7 +267,7 @@ export function createIntentHandlers(
     }),
     CONTENT_VERIFICATION: handler((input) => contentVerification(stringInput(input, "content"), providers.CONTENT_VERIFICATION)),
     TEXT_AUTHENTICITY_CHECK: handler((input) => checkTextAuthenticity(stringInput(input, "text"), providers.TEXT_AUTHENTICITY_CHECK)),
-    AI_TEXT_DETECTION: handler((input) => detectAiText(stringInput(input, "text"), providers.AI_TEXT_DETECTION)),
+    AI_TEXT_DETECTION: handler((input) => detectAiText(stringInput(input, "text"), providers.AI_TEXT_DETECTION ?? defaultAiTextDetectionOptions())),
     DEEPFAKE_DETECTION: handler((input) => detectDeepfake(stringInput(input, "input"), providers.DEEPFAKE_DETECTION)),
     MEDIA_AUTHENTICITY_CHECK: handler((input) => checkMediaAuthenticity(stringInput(input, "input"), providers.MEDIA_AUTHENTICITY_CHECK)),
     IMAGE_VERIFICATION: handler((input) => verifyImage(stringInput(input, "input"), providers.IMAGE_VERIFICATION)),
