@@ -291,7 +291,20 @@ function adaptCanonicalResponse(
   }
 
   if (intent === "ONCHAIN_METRIC_VERIFY_GENERAL" && response.verdict !== "confirmed") {
-    throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The requested block-pinned Ethereum balance is unavailable.");
+    if (response.verdict !== "insufficient_evidence") {
+      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The requested block-pinned Ethereum balance is unavailable.");
+    }
+    const input = asRecord(canonicalInput) ?? {};
+    return {
+      ...response,
+      answer: {
+        address: typeof input.address === "string" ? input.address : "",
+        block: typeof input.block === "number" ? String(input.block) : typeof input.block === "string" ? input.block : "",
+        chain: "ethereum-mainnet",
+        balance_gwei: null
+      },
+      details: answer
+    };
   }
 
   if (intent === "CONTENT_EXTRACTION_GENERAL") {
@@ -382,6 +395,19 @@ function adaptCanonicalResponse(
         ? false
         : undefined;
     if (certificateValid === undefined) {
+      if (response.verdict === "uncertain" || response.verdict === "insufficient_evidence") {
+        return {
+          ...response,
+          verdict: "insufficient_evidence",
+          confidence: 0,
+          answer: {
+            host: typeof answer.hostname === "string" ? answer.hostname : "",
+            assessment: "unavailable",
+            summary: "The TLS connection did not provide enough evidence to determine certificate validity."
+          },
+          details: answer
+        };
+      }
       throw new IntentRequestRejectedError(
         response.uncertainty[0]?.message ?? "The certificate could not be verified."
       );

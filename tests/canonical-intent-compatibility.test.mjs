@@ -68,12 +68,16 @@ test("canonical CVE and vulnerability handlers return the requested v3.1 score w
   assert.equal(calls, 4); // Three NVD lookups plus the legacy handler's KEV lookup.
 });
 
-test("canonical CVSS handlers abstain when NVD has no v3.1 score and reject malformed CVE input", async () => {
+test("canonical CVSS handlers return a schema-valid abstention without v3.1 data and reject malformed CVE input", async () => {
   const handlers = createIntentHandlers({
     CVE_LOOKUP: { fetchImpl: async () => Response.json(nvdRecord({ cvssMetricV40: metric(9.0) })) }
   });
   for (const intent of ["CVE_LOOKUP_CVSS", "VULNERABILITY_TRIAGE_GENERAL"]) {
-    await assert.rejects(handlers[intent]({ cve_id: "CVE-2024-12345" }), /CVSS v3\.1/);
+    const result = await handlers[intent]({ cve_id: "CVE-2024-12345" });
+    assert.equal(result.verdict, "insufficient_evidence");
+    assert.equal(result.confidence, 0);
+    assert.equal(result.answer[intent === "CVE_LOOKUP_CVSS" ? "cvss_score" : "cvss_base_score"], null);
+    assert.deepEqual(validateVerityResponse(result, intent), []);
     await assert.rejects(handlers[intent]({ cve_id: "bad" }), /valid CVE/i);
   }
 });
@@ -96,7 +100,10 @@ test("canonical CVSS handlers do not substitute a secondary score when NVD has n
   const handlers = createIntentHandlers({
     CVE_LOOKUP: { fetchImpl: async () => Response.json(nvdRecord({ cvssMetricV31: metric(6.4, "Secondary") })) }
   });
-  await assert.rejects(handlers.VULNERABILITY_TRIAGE_GENERAL({ cve_id: "CVE-2024-12345" }), /CVSS v3\.1/);
+  const result = await handlers.VULNERABILITY_TRIAGE_GENERAL({ cve_id: "CVE-2024-12345" });
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.answer.cvss_base_score, null);
+  assert.deepEqual(validateVerityResponse(result, "VULNERABILITY_TRIAGE_GENERAL"), []);
 });
 
 test("canonical sentiment maps polarity, mixed evidence and ties into the exact enum and signed score", async () => {
@@ -117,11 +124,77 @@ test("canonical sentiment maps polarity, mixed evidence and ties into the exact 
   }
 });
 
-test("canonical sentiment rejects invalid text and abstains on malformed provider scores", async () => {
+test("canonical sentiment rejects invalid text and returns a schema-valid abstention when classification is unavailable", async () => {
   await assert.rejects(createIntentHandlers().SENTIMENT_ANALYSIS_GENERAL({ text: "" }), /required for sentiment/i);
-  await assert.rejects(createIntentHandlers({
+  for (const handler of [createIntentHandlers().SENTIMENT_ANALYSIS_GENERAL, createIntentHandlers({
     SENTIMENT_ANALYSIS: { classifyImpl: async () => [score("positive", 4)] }
-  }).SENTIMENT_ANALYSIS_GENERAL({ text: "A test sentence." }), /returned invalid output/i);
+  }).SENTIMENT_ANALYSIS_GENERAL]) {
+    const result = await handler({ text: "A test sentence." });
+    assert.equal(result.verdict, "insufficient_evidence");
+    assert.equal(result.answer.sentiment, null);
+    assert.equal(result.answer.score, null);
+    assert.deepEqual(validateVerityResponse(result, "SENTIMENT_ANALYSIS_GENERAL"), []);
+  }
+});
+
+test("canonical unavailable Onchain and TLS results remain valid responses instead of becoming request errors", async () => {
+  const onchain = createIntentRouter(createIntentHandlers({
+    ONCHAIN_METRIC_VERIFY: { lookupBalanceImpl: async () => { throw new Error("fixture RPC failure"); } }
+  }));
+  const balance = await onchain.dispatch({ intent: "ONCHAIN_METRIC_VERIFY_GENERAL", input: { address: `0x${"a".repeat(40)}`, block: 123 } });
+  assert.equal(balance.verdict, "insufficient_evidence");
+  assert.equal(balance.answer.balance_gwei, null);
+  assert.deepEqual(validateVerityResponse(balance, "ONCHAIN_METRIC_VERIFY_GENERAL"), []);
+
+  const { EventEmitter } = await import("node:events");
+  const socket = new EventEmitter();
+  socket.setTimeout = () => socket;
+  socket.destroy = () => socket;
+  const ssl = createIntentRouter(createIntentHandlers({ SSL_VERIFICATION: { connectImpl: () => socket } }));
+  const responsePromise = ssl.dispatch({ intent: "SSL_VERIFICATION_CERT", input: { host: "slow.example" } });
+  socket.emit("error", Object.assign(new Error("connection failed"), { code: "ECONNREFUSED" }));
+  const certificate = await responsePromise;
+  assert.equal(certificate.verdict, "insufficient_evidence");
+  assert.equal(certificate.answer.assessment, "unavailable");
+  assert.deepEqual(validateVerityResponse(certificate, "SSL_VERIFICATION_CERT"), []);
+});
+
+test("canonical URL Safe handler uses its injected provider and preserves the no-match caveat", async () => {
+  const handler = createIntentHandlers({ URL_SAFE: { lookupImpl: async () => [] } }).URL_SAFE;
+  const result = await createIntentRouter({ URL_SAFE: handler }).dispatch({
+    intent: "URL_SAFE_GENERAL", input: { url: "https://example.com/" }
+  });
+  assert.equal(result.answer.verdict, "Unknown");
+  assert.equal(result.answer.detections, 0);
+  assert.match(result.answer.summary, /not proof that the URL is safe/i);
+  assert.deepEqual(validateVerityResponse(result, "URL_SAFE_GENERAL"), []);
+});
+
+test("canonical Research Query uses configured broad web search with the public encyclopedia as fallback", async () => {
+  const previousKey = process.env.JINA_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.JINA_API_KEY = "test-only-jina-key";
+  globalThis.fetch = async (url, init) => {
+    assert.match(String(url), /^https:\/\/s\.jina\.ai\//);
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-only-jina-key");
+    return Response.json({
+      code: 200,
+      data: [{ title: "Source-backed result", url: "https://example.org/research", description: "A relevant excerpt." }]
+    });
+  };
+  try {
+    const result = await createIntentRouter(createIntentHandlers()).dispatch({
+      intent: "RESEARCH_QUERY_GENERAL", input: { question: "A focused research query" }
+    });
+    assert.equal(result.verdict, "confirmed");
+    assert.match(result.answer, /Source-backed result/);
+    assert.ok(result.evidence.some(item => item.source_type === "jina-web-search"));
+    assert.deepEqual(validateVerityResponse(result, "RESEARCH_QUERY_GENERAL"), []);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.JINA_API_KEY;
+    else process.env.JINA_API_KEY = previousKey;
+  }
 });
 
 test("canonical threat indicator returns the scored false value for a feed no-match without claiming benign status", async () => {

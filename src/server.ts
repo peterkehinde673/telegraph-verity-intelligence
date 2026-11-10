@@ -13,6 +13,19 @@ const router = createIntentRouter(INTENT_HANDLERS);
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
+  const isIntentRequest = request.method === "POST" && url.pathname === "/v1/intent";
+  const intentRequestStartedAt = Date.now();
+  let loggedIntent: string | null = null;
+  if (isIntentRequest) {
+    response.once("finish", () => {
+      process.stdout.write(`${JSON.stringify({
+        event: "intent_request_completed",
+        intent: loggedIntent,
+        status_code: response.statusCode,
+        duration_ms: Date.now() - intentRequestStartedAt
+      })}\n`);
+    });
+  }
 
   if (request.method === "GET" && url.pathname === "/health") {
     sendJson(response, 200, {
@@ -52,6 +65,7 @@ const server = createServer(async (request, response) => {
     try {
       const body = await readJsonBody(request, config.maxBodyBytes);
       const intentRequest = requestToIntentRequest(body);
+      loggedIntent = intentRequest?.intent ?? null;
 
       if (!intentRequest) {
         sendJson(response, 400, {

@@ -173,10 +173,11 @@ test("canonical SSL emits a boolean only for completed certificate validation", 
     verdict: "uncertain",
     uncertainty: [{ code: "tls_connection_failed", message: "Connection failed." }]
   };
-  await assert.rejects(
-    makeRouter(connectionFailure).dispatch({ intent: "SSL_VERIFICATION_CERT", input: { host: "example.org" } }),
-    /Connection failed/
-  );
+  const unavailable = await makeRouter(connectionFailure).dispatch({ intent: "SSL_VERIFICATION_CERT", input: { host: "example.org" } });
+  assert.equal(unavailable.verdict, "insufficient_evidence");
+  assert.equal(unavailable.answer.assessment, "unavailable");
+  assert.equal(Object.hasOwn(unavailable.answer, "certificate_valid"), false);
+  assert.deepEqual(validateVerityResponse(unavailable, "SSL_VERIFICATION_CERT"), []);
 });
 
 test("canonical DNS maps confirmed and authoritative no-record outcomes to has_record", async () => {

@@ -41,6 +41,7 @@ import { wikipediaSearch, crossrefSearch, googleNewsRss } from "./providers/publ
 import { malwareBazaarLookup } from "./providers/malware-bazaar.js";
 import { googleFactCheck } from "./providers/google-fact-check.js";
 import { readUrl } from "./providers/jina-reader.js";
+import { jinaWebSearch } from "./providers/jina-search.js";
 import type { ThreatIntelligenceOptions } from "./intents/threat-intelligence.js";
 import { normalizeEvidence } from "./evidence/normalize.js";
 import { classifyWithOpenAiModeration } from "./providers/openai-moderation.js";
@@ -98,6 +99,23 @@ function handler(
 function defaultWebSearchOptions(): WebSearchOptions {
   const apiKey = process.env.JINA_API_KEY?.trim();
   return apiKey ? { apiKey } : {};
+}
+
+function defaultResearchQueryOptions(): ResearchQueryOptions {
+  const apiKey = process.env.JINA_API_KEY?.trim();
+  if (!apiKey) return { searchImpl: wikipediaSearch };
+  return {
+    searchImpl: async (query) => {
+      try {
+        const results = await jinaWebSearch(query, { apiKey });
+        if (results.length > 0) return results;
+      } catch {
+        // Fall through to the public encyclopedia source without reporting a
+        // failed search provider as successful evidence.
+      }
+      return wikipediaSearch(query);
+    }
+  };
 }
 
 function defaultContentModerationOptions(): ContentModerationOptions {
@@ -180,7 +198,7 @@ export function createIntentHandlers(
 ): Partial<Record<VerityIntent, IntentHandler>> {
   return {
     FACT_CHECK: handler((input) => factCheck(stringInput(input, "claim"), providers.FACT_CHECK ?? (process.env.GOOGLE_FACT_CHECK_API_KEY ? { checkImpl: async (claim) => { const results = await googleFactCheck(claim, process.env.GOOGLE_FACT_CHECK_API_KEY!); const reviews = results.flatMap((item) => item.claimReview ?? []); const evidence = reviews.filter((review) => review.url).map((review) => ({ source_id: `google-fact-check:${review.url!}`, source_type: "google-fact-check", title: review.title ?? "Fact-check review", ...(review.url ? { url: review.url } : {}), ...(review.textualRating ? { excerpt: review.textualRating } : {}), ...(review.reviewDate ? { published_at: review.reviewDate } : {}) })); const ratings = reviews.map((review) => (review.textualRating ?? "").toLowerCase()); const falseLike = ratings.some((r) => /false|incorrect|misleading|pants on fire/.test(r)); const trueLike = ratings.some((r) => /true|correct|accurate/.test(r)); const verdict = falseLike && trueLike ? "mixed" : falseLike ? "false" : trueLike ? "true" : "unverified"; return { verdict, explanation: reviews[0]?.textualRating ? `Published fact-check rating: ${reviews[0].textualRating}.` : "No matching published rating was returned.", evidence }; } } : undefined))),
-    RESEARCH_QUERY: handler((input) => researchQuery(stringInput(input, "query"), providers.RESEARCH_QUERY ?? { searchImpl: wikipediaSearch })),
+    RESEARCH_QUERY: handler((input) => researchQuery(stringInput(input, "query"), providers.RESEARCH_QUERY ?? defaultResearchQueryOptions())),
     RESEARCH_SYNTHESIS: handler(async (input) => {
       const value = objectInput(input);
       const question = stringInput(input, "question");
@@ -287,7 +305,7 @@ export function createIntentHandlers(
       const port = typeof value.port === "number" ? value.port : 443;
       return verifySsl(stringInput(input, "hostname"), port, providers.SSL_VERIFICATION);
     }),
-    URL_SAFE: handler((input) => checkUrlSafe(stringInput(input, "url"))),
+    URL_SAFE: handler((input) => checkUrlSafe(stringInput(input, "url"), providers.URL_SAFE)),
     THREAT_IP_REPUTATION: handler((input) => checkThreatIpReputation(stringInput(input, "ip_address") || stringInput(input, "ip"))),
     THREAT_INTELLIGENCE: handler((input) => lookupThreatIntelligence(input, providers.THREAT_INTELLIGENCE)),
     THREAT_INTELLIGENCE_INDICATOR: handler((input) => {
