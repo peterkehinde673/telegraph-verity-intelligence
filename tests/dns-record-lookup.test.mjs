@@ -18,6 +18,23 @@ test("DNS lookup normalizes the hostname and returns records", async () => {
   assert.equal(result.evidence[0]?.source_id, "dns:example.com:A");
 });
 
+test("DNS lookup supports every record type declared by the canonical contract", async () => {
+  for (const type of ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "SOA", "SRV", "CAA", "PTR"]) {
+    let receivedType;
+    const result = await lookupDnsRecord("example.com", type, {
+      resolveImpl: async (_hostname, requestedType) => {
+        receivedType = requestedType;
+        return [{ type: requestedType }];
+      },
+      now: () => "2026-11-10T00:00:00.000Z"
+    });
+
+    assert.equal(receivedType, type);
+    assert.equal(result.verdict, "confirmed");
+    assert.equal(result.answer.record_type, type);
+  }
+});
+
 test("DNS lookup returns not_found for ENODATA", async () => {
   const result = await lookupDnsRecord("missing.example", "A", {
     resolveImpl: async () => {

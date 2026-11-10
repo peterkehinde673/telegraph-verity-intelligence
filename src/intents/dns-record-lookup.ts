@@ -2,7 +2,7 @@ import { promises as dns } from "node:dns";
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
 
-export type DnsRecordType = "A" | "AAAA" | "CNAME" | "MX" | "NS" | "TXT" | "SRV" | "CAA";
+export type DnsRecordType = "A" | "AAAA" | "CNAME" | "MX" | "NS" | "TXT" | "SOA" | "SRV" | "CAA" | "PTR";
 
 export interface DnsRecordAnswer {
   hostname: string;
@@ -16,7 +16,7 @@ export interface DnsLookupOptions {
 }
 
 const supportedTypes = new Set<DnsRecordType>([
-  "A", "AAAA", "CNAME", "MX", "NS", "TXT", "SRV", "CAA"
+  "A", "AAAA", "CNAME", "MX", "NS", "TXT", "SOA", "SRV", "CAA", "PTR"
 ]);
 
 export async function lookupDnsRecord(
