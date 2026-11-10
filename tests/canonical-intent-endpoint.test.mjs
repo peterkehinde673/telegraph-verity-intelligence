@@ -15,7 +15,7 @@ async function unusedPort() {
   return address.port;
 }
 
-test("the HTTP endpoint rejects canonical requests when evidence is unavailable", async () => {
+test("the HTTP endpoint returns a valid abstention when evidence is unavailable and still rejects malformed CVE input", async () => {
   const port = await unusedPort();
   const child = spawn(process.execPath, ["dist/server.js"], {
     cwd: process.cwd(),
@@ -35,12 +35,13 @@ test("the HTTP endpoint rejects canonical requests when evidence is unavailable"
     }
     assert.equal(ready, true);
     const expected = [
-      { intent: "VULNERABILITY_TRIAGE_GENERAL", cve_id: "bad" },
-      { intent: "CVE_LOOKUP_CVSS", cve_id: "bad" },
-      { intent: "SENTIMENT_ANALYSIS_GENERAL", text: "A valid test sentence." }
+      { request: { intent: "VULNERABILITY_TRIAGE_GENERAL", cve_id: "bad" }, status: 422, error: "request_rejected" },
+      { request: { intent: "CVE_LOOKUP_CVSS", cve_id: "bad" }, status: 422, error: "request_rejected" },
+      { request: { intent: "SENTIMENT_ANALYSIS_GENERAL", text: "A valid test sentence." }, status: 200, verdict: "insufficient_evidence" }
     ];
     const listed = await fetch(`http://127.0.0.1:${port}/intents`).then(response => response.json());
-    for (const requestBody of expected) {
+    for (const scenario of expected) {
+      const requestBody = scenario.request;
       const intent = requestBody.intent;
       assert.equal(listed.intents.includes(intent), true);
       const response = await fetch(`http://127.0.0.1:${port}/v1/intent`, {
@@ -48,11 +49,16 @@ test("the HTTP endpoint rejects canonical requests when evidence is unavailable"
         headers: { "content-type": "application/json" },
         body: JSON.stringify(requestBody)
       });
-      assert.equal(response.status, 422, `${intent} should reject without sufficient evidence`);
+      assert.equal(response.status, scenario.status, `${intent} should return its expected availability state`);
       const payload = await response.json();
-      assert.equal(payload.error, "request_rejected");
-      assert.equal(typeof payload.message, "string");
-      assert.equal(Object.hasOwn(payload, "answer"), false);
+      if (scenario.status === 200) {
+        assert.equal(payload.verdict, scenario.verdict);
+        assert.equal(typeof payload.answer.reason, "string");
+      } else {
+        assert.equal(payload.error, scenario.error);
+        assert.equal(typeof payload.message, "string");
+        assert.equal(Object.hasOwn(payload, "answer"), false);
+      }
     }
     const threatResponse = await fetch(`http://127.0.0.1:${port}/v1/intent`, {
       method: "POST",

@@ -84,15 +84,17 @@ function emptyScoreResponse<T extends CanonicalCveAnswer | CanonicalVulnerabilit
       message: "NVD did not provide a usable CVSS v3.1 base score for this CVE."
     }])
   ];
-  const abstentionVerdict = result.verdict === "rejected" || result.verdict === "not_found"
-    ? result.verdict
-    : "insufficient_evidence";
+  // The canonical CVSS intents require a numeric score for a scored answer.
+  // A valid CVE with no v3.1 score (or no NVD record) cannot satisfy that
+  // contract; return an explicit abstention rather than a not_found envelope
+  // that the response validator would reject for its missing score.
+  const abstentionVerdict = result.verdict === "rejected" ? "rejected" : "insufficient_evidence";
   return {
     ...result,
     intent,
     [field]: hasScore ? score : null,
     verdict: hasScore ? result.verdict : abstentionVerdict,
-    confidence: hasScore || result.verdict === "rejected" || result.verdict === "not_found" ? result.confidence : 0,
+    confidence: hasScore || result.verdict === "rejected" ? result.confidence : 0,
     answer: { [field]: hasScore ? score : null } as T,
     details: result.answer,
     uncertainty
@@ -112,7 +114,7 @@ async function lookupCanonicalCvss(
     includeKev: false
   });
   const response = emptyScoreResponse(intent, field, result);
-  if (response[field] === null) {
+  if (response.verdict === "rejected") {
     throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "A reliable CVSS v3.1 score is unavailable.");
   }
   return response;
@@ -259,9 +261,20 @@ export async function sentimentAnalysisGeneral(
   const rawText = typeof input === "string" ? input : record(input).text;
   const result = await sentimentAnalysis(rawText, options);
   const answer = record(result.answer) as unknown as Partial<SentimentAnswer>;
-  if (result.verdict === "rejected" || result.verdict === "insufficient_evidence" || !Array.isArray(answer.class_scores)) {
+  if (result.verdict === "rejected") {
     const reason = result.uncertainty[0]?.message ?? "The text could not be classified with available evidence.";
     throw new IntentRequestRejectedError(reason);
+  }
+  if (result.verdict === "insufficient_evidence" || !Array.isArray(answer.class_scores)) {
+    const reason = result.uncertainty[0]?.message ?? "The text could not be classified with available evidence.";
+    return {
+      ...result,
+      intent: "SENTIMENT_ANALYSIS_GENERAL",
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      reason,
+      answer: { sentiment: null, score: null, reason }
+    };
   }
 
   const scores = new Map(answer.class_scores.map(item => [item.label, item.score]));
