@@ -340,7 +340,7 @@ function adaptCanonicalResponse(
     if (signal === "indeterminate" || probability === null) {
       throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The configured detector did not provide a usable classification and probability.");
     }
-    const verdict = signal === "ai_likely" ? "Likely AI-generated" : "Likely human";
+    const verdict = signal === "mixed" ? "Mixed" : signal === "ai_likely" ? "Likely AI-generated" : "Likely human";
     const cues = Array.isArray(answer.indicators) ? answer.indicators.filter((item): item is string => typeof item === "string") : [];
     return { ...response, answer: { verdict, ai_likelihood: probability, cues }, details: answer, canonical_verdict: verdict, ai_likelihood: probability, cues };
   }

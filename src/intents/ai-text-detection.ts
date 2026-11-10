@@ -1,7 +1,7 @@
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
 
-export type AiTextDetectionSignal = "ai_likely" | "human_likely" | "indeterminate";
+export type AiTextDetectionSignal = "ai_likely" | "human_likely" | "mixed" | "indeterminate";
 
 export interface AiTextDetectionAnswer {
   text: string;
@@ -14,6 +14,7 @@ export interface AiTextDetectionOptions {
   detectImpl?: (text: string) => Promise<{
     signal: AiTextDetectionSignal;
     ai_probability: number | null;
+    ai_assisted_fraction?: number | null;
     indicators: string[];
     source_id?: string;
   }>;
@@ -72,10 +73,11 @@ export async function detectAiText(
 
   try {
     const detection = await options.detectImpl(normalized);
-    if (!detection || !["ai_likely", "human_likely", "indeterminate"].includes(detection.signal) ||
+    if (!detection || !["ai_likely", "human_likely", "mixed", "indeterminate"].includes(detection.signal) ||
         !Array.isArray(detection.indicators) ||
         (detection.signal !== "indeterminate" && !validProbability(detection.ai_probability)) ||
-        (detection.signal === "indeterminate" && detection.ai_probability !== null && !validProbability(detection.ai_probability))) {
+        (detection.signal === "indeterminate" && detection.ai_probability !== null && !validProbability(detection.ai_probability)) ||
+        (detection.ai_assisted_fraction !== undefined && detection.ai_assisted_fraction !== null && !validProbability(detection.ai_assisted_fraction))) {
       return unavailable(normalized, retrievedAt, "ai_detector_invalid_response", "The configured AI-text detector returned an invalid signal or probability.");
     }
     const probability = validProbability(detection.ai_probability) ? detection.ai_probability : null;
@@ -90,6 +92,8 @@ export async function detectAiText(
       ? probability ?? 0
       : detection.signal === "human_likely"
         ? 1 - (probability ?? 1)
+        : detection.signal === "mixed"
+          ? Math.max(probability ?? 0, detection.ai_assisted_fraction ?? 0)
         : 0;
 
     return {
@@ -99,6 +103,8 @@ export async function detectAiText(
           ? "likely"
           : detection.signal === "human_likely"
             ? "confirmed"
+            : detection.signal === "mixed"
+              ? "likely"
             : "insufficient_evidence",
       confidence,
       answer: {
