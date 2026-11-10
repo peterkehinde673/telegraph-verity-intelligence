@@ -10,6 +10,7 @@
 - `SENTIMENT_ANALYSIS_GENERAL` now returns a schema-valid `insufficient_evidence` envelope when the classifier is unconfigured or unusable. Invalid input remains rejected.
 - `ONCHAIN_METRIC_VERIFY_GENERAL` now preserves an RPC-unavailable result as a canonical abstention instead of converting it to a request rejection. It does not invent a balance.
 - `SSL_VERIFICATION_CERT` now preserves connection failures/timeouts as an `insufficient_evidence` response without a `certificate_valid` claim. A completed valid or invalid certificate check continues to return its boolean result.
+- `/v1/intent` now writes a structured completion log with only the intent name, HTTP status, and duration. It never logs request bodies, indicators, text, or credentials.
 
 These changes are isolated to the selected canonical intent paths. No endpoint, request field, supported-intent list, manifest, Render setting, or registration was changed.
 
@@ -42,7 +43,7 @@ These changes are isolated to the selected canonical intent paths. No endpoint, 
 
 - Local canonical routing and response-schema tests pass for the changed cases. The full suite passed **408 tests** on this checkout.
 - This does not show that Anjoman sent or completed a request for each intent. The public miner request count is aggregate; `routed: true`, a local handler, and a passing fixture test do not prove per-intent traffic or evaluation.
-- Actual per-intent served counts, signal hashes, evaluation outcomes, and scoring are not available in these local tests. Anjoman/Telegraph must expose those records or the owner must provide dashboard evidence. We did not generate production or evaluator traffic.
+- Actual Anjoman per-intent served counts, signal hashes, evaluation outcomes, and scoring are not available in these local tests. After this branch is deployed, Render logs can show direct requests by intent and status, but cannot prove that a request came from Anjoman without a matching Anjoman signal record. The owner must provide that evidence or Telegraph must expose it. We did not generate production or evaluator traffic.
 - Several listed intents intentionally return an inconclusive/unavailable response when no specialized provider is configured. That is truthful behavior, but it is not equivalent to a successful quality evaluation. Do not replace these responses with guessed findings.
 
 ## YAML and release status

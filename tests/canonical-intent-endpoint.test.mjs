@@ -20,8 +20,11 @@ test("the HTTP endpoint returns a valid abstention when evidence is unavailable 
   const child = spawn(process.execPath, ["dist/server.js"], {
     cwd: process.cwd(),
     env: { PATH: process.env.PATH ?? "", PORT: String(port), NODE_ENV: "test" },
-    stdio: "ignore"
+    stdio: ["ignore", "pipe", "ignore"]
   });
+  let stdout = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", chunk => { stdout += chunk; });
   try {
     let ready = false;
     for (let attempt = 0; attempt < 50; attempt += 1) {
@@ -70,6 +73,22 @@ test("the HTTP endpoint returns a valid abstention when evidence is unavailable 
     assert.equal(threatPayload.error, "provider_unavailable");
     assert.match(threatPayload.message, /No threat-intelligence provider is configured/i);
     assert.equal(Object.hasOwn(threatPayload, "answer"), false);
+
+    let events = [];
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      events = stdout.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+      if (events.length === 4) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(events.length, 4);
+    assert.deepEqual(events.map(({ intent, status_code }) => [intent, status_code]), [
+      ["VULNERABILITY_TRIAGE_GENERAL", 422],
+      ["CVE_LOOKUP_CVSS", 422],
+      ["SENTIMENT_ANALYSIS_GENERAL", 200],
+      ["THREAT_INTELLIGENCE_INDICATOR", 503]
+    ]);
+    assert.ok(events.every(event => event.event === "intent_request_completed" && Number.isInteger(event.duration_ms)));
+    assert.doesNotMatch(stdout, /A valid test sentence|example\.com/);
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise(resolve => child.once("exit", resolve));
