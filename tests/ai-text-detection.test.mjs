@@ -74,3 +74,14 @@ test("AI text detection rejects empty content before calling the detector", asyn
   assert.equal(result.verdict, "rejected");
   assert.equal(called, false);
 });
+
+test("AI text detection preserves safe Pangram credit and credential diagnostics", async () => {
+  for (const [error, code, message] of [
+    ["pangram_http_402", "pangram_http_402", /insufficient credits/],
+    ["pangram_http_401", "pangram_http_401", /rejected the configured API credential/]
+  ]) {
+    const result = await detectAiText("short text", { detectImpl: async () => { throw new Error(error); } });
+    assert.equal(result.uncertainty[0]?.code, code);
+    assert.match(result.uncertainty[0]?.message ?? "", message);
+  }
+});

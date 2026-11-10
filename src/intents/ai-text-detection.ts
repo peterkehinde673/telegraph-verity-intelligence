@@ -132,7 +132,19 @@ export async function detectAiText(
             }],
       retrieved_at: retrievedAt
     };
-  } catch {
-    return unavailable(normalized, retrievedAt, "ai_detector_failed", "The configured AI-text detector could not be reached or returned invalid output.");
+  } catch (error) {
+    const providerCode = error instanceof Error && /^pangram_(?:http_(?:401|402|403|404|422|429|5\d\d)|timeout|task_failed|invalid_response|invalid_fractions|response_too_large)$/.test(error.message)
+      ? error.message
+      : "pangram_unavailable";
+    const message = providerCode === "pangram_http_401" || providerCode === "pangram_http_403"
+      ? "Pangram rejected the configured API credential."
+      : providerCode === "pangram_http_402"
+        ? "Pangram reports that the API account has insufficient credits."
+        : providerCode === "pangram_http_429"
+          ? "Pangram rate limit was reached."
+          : providerCode === "pangram_timeout"
+            ? "Pangram did not complete the detection before the request timeout."
+            : "Pangram could not provide a valid AI-text detection result.";
+    return unavailable(normalized, retrievedAt, providerCode, message);
   }
 }
