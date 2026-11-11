@@ -66,10 +66,32 @@ export async function alienVaultOtxLookup(
   const endpoint = new URL(
     `https://otx.alienvault.com/api/v1/indicators/${otxType}/${encodeURIComponent(indicator)}/general`
   );
-  const response = await fetchImpl(endpoint, {
-    headers: { "X-OTX-API-KEY": apiKey, accept: "application/json" },
-    signal: AbortSignal.timeout(10_000)
-  });
+  let response: Response | undefined;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const fetchStartedAt = Date.now();
+    try {
+      response = await fetchImpl(endpoint, {
+        headers: { "X-OTX-API-KEY": apiKey, accept: "application/json" },
+        signal: AbortSignal.timeout(10_000)
+      });
+    } catch (error) {
+      const errorName = error instanceof Error ? error.name : "";
+      if (attempt === 0 && errorName !== "TimeoutError" && errorName !== "AbortError") continue;
+      throw error;
+    }
+    // Don't repeat a lookup that already consumed most of the request budget;
+    // the production logs showed provider failures timing out at about 10 seconds.
+    const completedQuickly = Date.now() - fetchStartedAt < 2_000;
+    const transient = completedQuickly && (response.status === 408 || response.status === 429 || response.status >= 500);
+    if (!transient || attempt === 1) break;
+    const retryAfterHeader = response.headers.get("retry-after");
+    const retryAfter = retryAfterHeader === null || retryAfterHeader.trim() === "" ? Number.NaN : Number(retryAfterHeader);
+    const waitMs = Number.isFinite(retryAfter) && retryAfter >= 0
+      ? Math.min(retryAfter * 1_000, 500)
+      : 100;
+    if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+  }
+  if (!response) throw new Error("AlienVault OTX did not return an HTTP response.");
   if (!response.ok) throw new Error(`AlienVault OTX returned HTTP ${response.status}.`);
 
   const data: unknown = await response.json();

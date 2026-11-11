@@ -74,17 +74,30 @@ test("the HTTP endpoint returns a valid abstention when evidence is unavailable 
     assert.match(threatPayload.message, /No threat-intelligence provider is configured/i);
     assert.equal(Object.hasOwn(threatPayload, "answer"), false);
 
+    const unknownActorResponse = await fetch(`http://127.0.0.1:${port}/v1/intent`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ intent: "THREAT_INTELLIGENCE_INDICATOR", indicator: "UNLISTED-CYBER-OPERATOR-2042" })
+    });
+    assert.equal(unknownActorResponse.status, 503);
+    const unknownActorPayload = await unknownActorResponse.json();
+    assert.equal(unknownActorPayload.error, "provider_unavailable");
+    assert.match(unknownActorPayload.message, /unknown or unverified/i);
+    assert.match(unknownActorPayload.message, /no benign classification/i);
+    assert.equal(Object.hasOwn(unknownActorPayload, "malicious"), false);
+
     let events = [];
     for (let attempt = 0; attempt < 50; attempt += 1) {
       events = stdout.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-      if (events.length === 4) break;
+      if (events.length === 5) break;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.equal(events.length, 4);
+    assert.equal(events.length, 5);
     assert.deepEqual(events.map(({ intent, status_code }) => [intent, status_code]), [
       ["VULNERABILITY_TRIAGE_GENERAL", 422],
       ["CVE_LOOKUP_CVSS", 422],
       ["SENTIMENT_ANALYSIS_GENERAL", 200],
+      ["THREAT_INTELLIGENCE_INDICATOR", 503],
       ["THREAT_INTELLIGENCE_INDICATOR", 503]
     ]);
     assert.ok(events.every(event => event.event === "intent_request_completed" && Number.isInteger(event.duration_ms)));
