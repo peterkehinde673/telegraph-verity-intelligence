@@ -46,6 +46,43 @@ test("OTX treats a malformed HTTP 200 envelope as an error instead of an empty r
   );
 });
 
+test("OTX retries one transient response and accepts the successful retry", async () => {
+  let calls = 0;
+  const result = await alienVaultOtxLookup("example.com", "domain", "test-token", async () => {
+    calls += 1;
+    if (calls === 1) return new Response("busy", { status: 503 });
+    return Response.json({ pulse_info: { count: 0, pulses: [] } });
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(result, { pulse_count: 0, pulses: [] });
+});
+
+test("OTX does not retry a permanent authorization failure", async () => {
+  let calls = 0;
+  await assert.rejects(
+    alienVaultOtxLookup("example.com", "domain", "test-token", async () => {
+      calls += 1;
+      return new Response("unauthorized", { status: 401 });
+    }),
+    /returned HTTP 401/
+  );
+  assert.equal(calls, 1);
+});
+
+test("OTX does not repeat a provider timeout", async () => {
+  let calls = 0;
+  await assert.rejects(
+    alienVaultOtxLookup("example.com", "domain", "test-token", async () => {
+      calls += 1;
+      const error = new Error("provider timeout");
+      error.name = "TimeoutError";
+      throw error;
+    }),
+    /provider timeout/
+  );
+  assert.equal(calls, 1);
+});
+
 
 test("THREAT_INTELLIGENCE does not expose raw provider errors", async () => {
   const result = await lookupThreatIntelligence(

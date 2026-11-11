@@ -215,9 +215,31 @@ test("canonical threat indicator returns the scored false value for a feed no-ma
     assert.deepEqual(validateVerityResponse(result, "THREAT_INTELLIGENCE_INDICATOR"), []);
   }
   assert.deepEqual(observed, [["example.com", "domain"], ["CVE-2024-12345", "cve"], ["a".repeat(40), "sha1"], ["2001:db8::1", "ip"]]);
-  for (const actor of ["APT29", "APT28", "APT41", "APT123"]) {
-    await assert.rejects(router.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: actor } }), /actor attribution is not supported/i);
+});
+
+test("canonical threat indicator recognizes reviewed MITRE ATT&CK actor names as group-level findings", async () => {
+  const router = createIntentRouter(createIntentHandlers());
+  for (const [actor, groupId] of [["APT29", "G0016"], ["apt29", "G0016"], ["G0016", "G0016"], ["APT28", "G0007"], ["Lazarus Group", "G0032"], ["Sandworm Team", "G0034"], ["APT41", "G0096"]]) {
+    const result = await router.dispatch({ intent: "THREAT_INTELLIGENCE_INDICATOR", input: { indicator: actor } });
+    assert.equal(result.verdict, "confirmed");
+    assert.equal(result.answer.indicator_type, "actor");
+    assert.equal(result.answer.malicious, true);
+    assert.equal(result.malicious, true);
+    assert.equal(result.answer.source, "MITRE ATT&CK");
+    assert.ok(result.evidence.some(item => item.url === `https://attack.mitre.org/groups/${groupId}/` && item.metadata.group_id === groupId));
+    assert.match(result.uncertainty[0].message, /does not establish that any individual indicator.*is malicious/i);
+    assert.deepEqual(validateVerityResponse(result, "THREAT_INTELLIGENCE_INDICATOR"), []);
   }
+});
+
+test("canonical threat indicator leaves an unknown actor unverified instead of returning malicious=false", async () => {
+  const handler = createIntentHandlers().THREAT_INTELLIGENCE_INDICATOR;
+  await assert.rejects(handler({ indicator: "UNLISTED-CYBER-OPERATOR-2042" }), error => {
+    assert.equal(error.name, "IntentProviderUnavailableError");
+    assert.match(error.message, /unknown or unverified/i);
+    assert.match(error.message, /no benign classification/i);
+    return true;
+  });
 });
 
 test("canonical threat indicator rejects malformed OTX HTTP 200 as provider unavailable", async () => {

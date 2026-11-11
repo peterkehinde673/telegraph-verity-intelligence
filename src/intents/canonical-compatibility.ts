@@ -14,7 +14,7 @@ import { checkUrlSafe } from "./url-safe.js";
 
 type CanonicalThreatAnswer = {
   indicator: string;
-  indicator_type: ThreatIndicatorType;
+  indicator_type: ThreatIndicatorType | "actor";
   assessment: "no_match" | "reported_malicious";
   malicious: boolean;
   source?: string;
@@ -67,6 +67,82 @@ function indicatorType(indicator: string): ThreatIndicatorType | undefined {
   }
   if (/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))+\.?$/i.test(value)) return "domain";
   return undefined;
+}
+
+function canonicalThreatActorKey(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+function lookupThreatActor(indicator: string): VerityResponse<CanonicalThreatAnswer> {
+  // Keep matches to canonical ATT&CK group names and IDs. ATT&CK's associated
+  // group labels can describe partial overlap, so don't treat them as exact
+  // aliases without stronger evidence.
+  const records = [
+    {
+      id: "G0016", name: "APT29", key: "apt29",
+      evidence: "MITRE ATT&CK describes APT29 as a threat group attributed to Russia's Foreign Intelligence Service and documents its malicious cyber operations."
+    },
+    {
+      id: "G0007", name: "APT28", key: "apt28",
+      evidence: "MITRE ATT&CK describes APT28 as a threat group attributed to Russia's GRU and documents cyber operations against multiple targets."
+    },
+    {
+      id: "G0032", name: "Lazarus Group", key: "lazarusgroup",
+      evidence: "MITRE ATT&CK describes Lazarus Group as a North Korean state-sponsored cyber threat group and documents destructive and financially motivated activity."
+    },
+    {
+      id: "G0034", name: "Sandworm Team", key: "sandwormteam",
+      evidence: "MITRE ATT&CK describes Sandworm Team as a destructive threat group attributed to Russia's GRU and documents destructive cyber operations."
+    },
+    {
+      id: "G0096", name: "APT41", key: "apt41",
+      evidence: "MITRE ATT&CK describes APT41 as a threat group associated with state-sponsored espionage and financially motivated operations."
+    }
+  ];
+  const normalized = canonicalThreatActorKey(indicator);
+  const actor = records.find(item => item.key === normalized || item.id.toLocaleLowerCase("en-US") === normalized);
+  if (!actor) {
+    throw new IntentProviderUnavailableError(
+      "The actor name is unknown or unverified in the configured MITRE ATT&CK reference; no benign classification was returned."
+    );
+  }
+
+  const retrievedAt = new Date().toISOString();
+  const sourceUrl = `https://attack.mitre.org/groups/${actor.id}/`;
+  const summary = `${actor.evidence} This group-level finding does not label any associated IP, domain, URL, CVE, or file hash as malicious.`;
+  return {
+    intent: "THREAT_INTELLIGENCE_INDICATOR",
+    verdict: "confirmed",
+    confidence: 0.98,
+    answer: {
+      indicator,
+      indicator_type: "actor",
+      assessment: "reported_malicious",
+      malicious: true,
+      source: "MITRE ATT&CK",
+      pulse_count: 0,
+      pulses: [],
+      summary
+    },
+    evidence: [{
+      source_id: `mitre-attack:${actor.id}`,
+      source_type: "threat-intelligence",
+      title: `${actor.name} is documented as a malicious cyber threat group (${actor.id})`,
+      url: sourceUrl,
+      retrieved_at: retrievedAt,
+      metadata: {
+        group_id: actor.id,
+        group_name: actor.name,
+        source_modified_at: "2026-07-31",
+        evidence_summary: actor.evidence
+      }
+    }],
+    uncertainty: [{
+      code: "actor_level_attribution_only",
+      message: "This finding applies to the documented threat group. It does not establish that any individual indicator associated with the group is malicious."
+    }],
+    retrieved_at: retrievedAt
+  };
 }
 
 function emptyScoreResponse<T extends CanonicalCveAnswer | CanonicalVulnerabilityAnswer>(
@@ -134,13 +210,11 @@ export async function threatIntelligenceIndicator(
 ): Promise<VerityResponse<CanonicalThreatAnswer>> {
   const raw = record(input).indicator;
   const indicator = typeof raw === "string" ? raw.trim() : "";
-  const type = indicatorType(indicator);
-  if (!type) {
-    const unsupportedActor = /\b(actor|apt\d+|apt|threat group)\b/i.test(indicator);
-    throw new IntentRequestRejectedError(unsupportedActor
-          ? "Actor attribution is not supported by the configured indicator feed. Provide an IP, domain, URL, CVE, or file hash."
-          : "Provide a valid IP address, domain, HTTP(S) URL, CVE identifier, or MD5, SHA-1, or SHA-256 file hash.");
+  if (!indicator || indicator.length > 2048) {
+    throw new IntentRequestRejectedError("Provide a non-empty IP address, domain, HTTP(S) URL, CVE identifier, file hash, or threat-actor name.");
   }
+  const type = indicatorType(indicator);
+  if (!type) return lookupThreatActor(indicator);
 
   const hasHashProvider = ["md5", "sha1", "sha256"].includes(type) && Boolean(options.malware?.lookupImpl || process.env.MALWAREBAZAAR_AUTH_KEY);
   const hasUrlProvider = ["url", "domain"].includes(type) && Boolean(options.url?.lookupImpl || process.env.GOOGLE_SAFE_BROWSING_API_KEY);
