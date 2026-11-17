@@ -45,3 +45,12 @@ test("public news adapter preserves headlines with invalid dates and decodes num
     assert.equal(result[0]?.published_at, null);
   } finally { globalThis.fetch = original; }
 });
+
+test("Google News RSS exposes a bounded plain-text excerpt for news summaries", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response("<rss><channel><item><title>Example headline</title><link>https://example.com/news</link><description>&lt;p&gt;A useful &amp;amp; detailed report.&lt;/p&gt;</description></item></channel></rss>", { status: 200 });
+  try {
+    const result = await googleNewsRss("example");
+    assert.equal(result[0]?.excerpt, "A useful & detailed report.");
+  } finally { globalThis.fetch = original; }
+});

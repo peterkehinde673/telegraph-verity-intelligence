@@ -105,6 +105,15 @@ function rssDate(value: string | null): string | null {
   return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }
 
+function rssText(value: string | undefined): string | null {
+  if (!value) return null;
+  const withoutMarkup = value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/<[^>]*>/g, " ");
+  const textOnly = xmlEntities(withoutMarkup).replace(/<[^>]*>/g, " ");
+  return clean(xmlEntities(textOnly))?.slice(0, 2000) ?? null;
+}
+
 export async function googleNewsRss(topic: string) {
   const url = new URL(GOOGLE_NEWS_RSS);
   url.searchParams.set("q", topic);
@@ -122,10 +131,12 @@ export async function googleNewsRss(topic: string) {
     const item = match[1] ?? "";
     const title = clean(item.match(/<title>([\s\S]*?)<\/title>/)?.[1]);
     const link = clean(item.match(/<link>([\s\S]*?)<\/link>/)?.[1]);
+    const description = rssText(item.match(/<description>([\s\S]*?)<\/description>/)?.[1]);
     const pubDate = clean(item.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1]);
     return {
       title: title ? xmlEntities(title) : "Untitled headline",
       url: link ? xmlEntities(link) : "",
+      excerpt: description,
       source_id: `google-news:${link ?? title ?? "unknown"}`,
       published_at: rssDate(pubDate),
       source_type: "news-rss"

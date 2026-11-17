@@ -15,8 +15,8 @@ import { checkUrlSafe } from "./url-safe.js";
 type CanonicalThreatAnswer = {
   indicator: string;
   indicator_type: ThreatIndicatorType | "actor";
-  assessment: "no_match" | "reported_malicious";
-  malicious: boolean;
+  assessment: "no_match" | "reported_malicious" | "unknown";
+  malicious?: boolean;
   source?: string;
   pulse_count: number;
   pulses: Array<{ name: string; description?: string; created?: string; modified?: string; tags: string[] }>;
@@ -102,9 +102,24 @@ function lookupThreatActor(indicator: string): VerityResponse<CanonicalThreatAns
   const normalized = canonicalThreatActorKey(indicator);
   const actor = records.find(item => item.key === normalized || item.id.toLocaleLowerCase("en-US") === normalized);
   if (!actor) {
-    throw new IntentProviderUnavailableError(
-      "The actor name is unknown or unverified in the configured MITRE ATT&CK reference; no benign classification was returned."
-    );
+    const retrievedAt = new Date().toISOString();
+    const message = "The actor name did not match the locally configured MITRE ATT&CK references. This is unverified and does not establish that the actor is benign or malicious.";
+    return {
+      intent: "THREAT_INTELLIGENCE_INDICATOR",
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      answer: {
+        indicator,
+        indicator_type: "actor",
+        assessment: "unknown",
+        pulse_count: 0,
+        pulses: [],
+        summary: message
+      },
+      evidence: [],
+      uncertainty: [{ code: "actor_unverified", message }],
+      retrieved_at: retrievedAt
+    };
   }
 
   const retrievedAt = new Date().toISOString();

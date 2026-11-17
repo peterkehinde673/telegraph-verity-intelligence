@@ -70,7 +70,7 @@ const server = createServer(async (request, response) => {
       if (!intentRequest) {
         sendJson(response, 400, {
           error: "invalid_request",
-          message: "Request must contain an intent string."
+          message: "Request must include the selected intent and its input. For example: {\"intent\":\"SSL_VERIFICATION_CERT\",\"params\":{\"host\":\"github.com\"}}."
         });
         return;
       }

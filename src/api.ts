@@ -532,7 +532,11 @@ function adaptCanonicalResponse(
         ...response,
         verdict: "uncertain",
         confidence: 0,
-        answer: { safe: true },
+        answer: {
+          safe: true,
+          assessment: "no_match",
+          summary: "No match was found in the queried Google Safe Browsing lists at retrieval time. The boolean reflects only those queried lists and does not guarantee that the URL is safe."
+        },
         details: {
           provider: "Google Safe Browsing",
           checked_url: url,

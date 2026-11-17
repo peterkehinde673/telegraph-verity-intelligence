@@ -508,6 +508,8 @@ test("URL_SCAN_VERDICT scopes an empty successful lookup without claiming genera
   assert.equal(safe.verdict, "uncertain");
   assert.equal(safe.safe, true);
   assert.equal(safe.answer.safe, true);
+  assert.equal(safe.answer.assessment, "no_match");
+  assert.match(safe.answer.summary, /does not guarantee that the URL is safe/i);
   assert.match(safe.uncertainty[0].message, /no match in the queried lists at retrieval time/i);
   assert.match(safe.uncertainty[0].message, /not a guarantee/i);
   assert.deepEqual(validateVerityResponse(safe, "URL_SCAN_VERDICT"), []);

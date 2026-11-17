@@ -158,6 +158,39 @@ endpoints:
             intents: ["*"]
             description: Legacy nested form of the intent-specific body parameters documented above.
 
+# The endpoint is shared, so each mapped call must carry its selected canonical
+# intent in the body. This prevents a direct request from arriving as only a
+# free-form query that the local router cannot dispatch.
+intent_mapping:
+  FACT_CHECK_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: FACT_CHECK_GENERAL
+      claim:
+        from: claim
+    output:
+      claim:
+        path: answer.claim
+      verdict:
+        path: answer.verdict
+      reasoning:
+        path: answer.reasoning
+      sources:
+        path: answer.sources
+  SSL_VERIFICATION_CERT:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: SSL_VERIFICATION_CERT
+      host:
+        from: host
+    output:
+      certificate_valid:
+        path: answer.certificate_valid
+
 input_schema:
   type: object
   required:

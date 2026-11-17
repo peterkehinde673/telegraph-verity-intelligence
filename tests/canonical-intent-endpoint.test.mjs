@@ -63,6 +63,17 @@ test("the HTTP endpoint returns a valid abstention when evidence is unavailable 
         assert.equal(Object.hasOwn(payload, "answer"), false);
       }
     }
+    const missingIntentResponse = await fetch(`http://127.0.0.1:${port}/v1/intent`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query: "Is the TLS certificate for github.com valid right now, and who issued it?" })
+    });
+    assert.equal(missingIntentResponse.status, 400);
+    const missingIntentPayload = await missingIntentResponse.json();
+    assert.equal(missingIntentPayload.error, "invalid_request");
+    assert.match(missingIntentPayload.message, /include the selected intent and its input/i);
+    assert.match(missingIntentPayload.message, /SSL_VERIFICATION_CERT/);
+
     const threatResponse = await fetch(`http://127.0.0.1:${port}/v1/intent`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -79,26 +90,28 @@ test("the HTTP endpoint returns a valid abstention when evidence is unavailable 
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ intent: "THREAT_INTELLIGENCE_INDICATOR", indicator: "UNLISTED-CYBER-OPERATOR-2042" })
     });
-    assert.equal(unknownActorResponse.status, 503);
+    assert.equal(unknownActorResponse.status, 200);
     const unknownActorPayload = await unknownActorResponse.json();
-    assert.equal(unknownActorPayload.error, "provider_unavailable");
-    assert.match(unknownActorPayload.message, /unknown or unverified/i);
-    assert.match(unknownActorPayload.message, /no benign classification/i);
+    assert.equal(unknownActorPayload.verdict, "insufficient_evidence");
+    assert.equal(unknownActorPayload.answer.assessment, "unknown");
+    assert.match(unknownActorPayload.answer.summary, /does not establish that the actor is benign or malicious/i);
+    assert.equal(Object.hasOwn(unknownActorPayload.answer, "malicious"), false);
     assert.equal(Object.hasOwn(unknownActorPayload, "malicious"), false);
 
     let events = [];
     for (let attempt = 0; attempt < 50; attempt += 1) {
       events = stdout.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-      if (events.length === 5) break;
+      if (events.length === 6) break;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.equal(events.length, 5);
+    assert.equal(events.length, 6);
     assert.deepEqual(events.map(({ intent, status_code }) => [intent, status_code]), [
       ["VULNERABILITY_TRIAGE_GENERAL", 422],
       ["CVE_LOOKUP_CVSS", 422],
       ["SENTIMENT_ANALYSIS_GENERAL", 200],
+      [null, 400],
       ["THREAT_INTELLIGENCE_INDICATOR", 503],
-      ["THREAT_INTELLIGENCE_INDICATOR", 503]
+      ["THREAT_INTELLIGENCE_INDICATOR", 200]
     ]);
     assert.ok(events.every(event => event.event === "intent_request_completed" && Number.isInteger(event.duration_ms)));
     assert.doesNotMatch(stdout, /A valid test sentence|example\.com/);
