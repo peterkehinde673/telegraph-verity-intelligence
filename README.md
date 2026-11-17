@@ -2,46 +2,55 @@
 
 Telegraph Verity Intelligence is a machine-callable intelligence provider designed for evidence, content authenticity, media verification, and digital-infrastructure security.
 
-## Current Intent Scope
+## Registered Intent Scope
 
-The active `miner.yaml` advertises the original 29 Telegraph Intents. This feature branch's local API catalogue contains 35; the six expansion candidates remain gated and are not registered. The list below describes the active manifest. Each intent should only be advertised as production-capable when its handler, provider configuration, and tests are complete:
+The live registry for Miner ID `5530` currently reports 35 supported canonical Telegraph Intents. The deployed YAML is served from `GET /miner.yaml`, which reads `miner-integrate-candidate.yaml`; the root `miner.yaml` is a separate file and is not the source of that public endpoint.
 
-### Evidence & Research
-1. FACT_CHECK
-2. RESEARCH_QUERY
-3. RESEARCH_SYNTHESIS
-4. NEWS_HEADLINES
-5. ACADEMIC_SEARCH
-6. CONTENT_EXTRACTION
-7. CONTENT_VERIFICATION
+### Research and information
 
-### Authenticity & Media
-8. TEXT_AUTHENTICITY_CHECK
-9. AI_TEXT_DETECTION
-10. DEEPFAKE_DETECTION
-11. MEDIA_AUTHENTICITY_CHECK
-12. IMAGE_VERIFICATION
-13. VIDEO_VERIFICATION
+- `FACT_CHECK_GENERAL`
+- `RESEARCH_QUERY_GENERAL`
+- `RESEARCH_SYNTHESIS_GENERAL`
+- `NEWS_HEADLINES_GENERAL`
+- `NEWS_SEARCH_GENERAL`
+- `WEB_SEARCH_GENERAL`
+- `TWITTER_SEARCH_GENERAL`
+- `ACADEMIC_SEARCH_GENERAL`
 
-### Safety
-14. CONTENT_MODERATION
+### Content and media
 
-### Web & Cybersecurity
-15. URL_SCAN
-16. EMAIL_SECURITY
-17. MALWARE_DETECTION
-18. CVE_LOOKUP
-19. SSL_VERIFICATION
-20. DNS_RECORD_LOOKUP
-21. CODE_REVIEW — bounded static heuristics for supplied source code/diffs
-22. URL_SAFE — Google Safe Browsing reputation lookup (requires API-key configuration)
-23. THREAT_IP_REPUTATION — AbuseIPDB IP reputation (requires API-key configuration)
-24. THREAT_INTELLIGENCE — AlienVault OTX pulse lookup for IPs, domains, URLs, or SHA-256 hashes (requires API-key configuration)
-25. PLAGIARISM_DETECTION — compares supplied text against a caller-provided reference corpus using five-word overlap shingles; not an internet-wide search
-26. SECURITY_REVIEW — bounded static security heuristics for source/configuration; not a full audit or dependency scan
-27. REGRESSION_VERIFY — read-only allowlisted HTTPS GET probes with response assertions; not a test-suite/build runner
-28. CODE_PATCH_VERIFY — verifies GitHub CI check-run outcomes for a supplied commit SHA; does not execute code itself
-29. VULNERABILITY_TRIAGE — transparent rule-based ranking of supplied vulnerability findings by CVSS/severity, known exploitation, asset criticality and internet exposure; no external feeds queried
+- `CONTENT_EXTRACTION_GENERAL`
+- `CONTENT_VERIFICATION_GENERAL`
+- `TEXT_AUTHENTICITY_CHECK_GENERAL`
+- `AI_TEXT_DETECTION_GENERAL`
+- `DEEPFAKE_DETECTION_GENERAL`
+- `MEDIA_AUTHENTICITY_CHECK_GENERAL`
+- `IMAGE_VERIFICATION_GENERAL`
+- `VIDEO_VERIFICATION_GENERAL`
+- `CONTENT_MODERATION_GENERAL`
+- `PLAGIARISM_DETECTION_GENERAL`
+
+### Security and vulnerability intelligence
+
+- `URL_SCAN_VERDICT`
+- `URL_SAFE_GENERAL`
+- `EMAIL_SECURITY_GENERAL`
+- `MALWARE_DETECTION_HASH`
+- `CVE_LOOKUP_CVSS`
+- `SSL_VERIFICATION_CERT`
+- `THREAT_IP_REPUTATION_GENERAL`
+- `THREAT_INTELLIGENCE_INDICATOR`
+- `SECURITY_REVIEW_GENERAL`
+- `VULNERABILITY_TRIAGE_GENERAL`
+
+### Code and operations
+
+- `CODE_REVIEW_GENERAL`
+- `CODE_PATCH_VERIFY_GENERAL`
+- `REGRESSION_VERIFY_GENERAL`
+- `DNS_RECORD_LOOKUP_GENERAL`
+- `ONCHAIN_METRIC_VERIFY_GENERAL`
+- `SLA_COMPLIANCE_GENERAL`
 
 ## Design Principles
 
@@ -57,20 +66,27 @@ The active `miner.yaml` advertises the original 29 Telegraph Intents. This featu
 - Use GitHub Actions for continuous verification.
 - Target Render for production deployment.
 
-## Project Status
+## Runtime and request contract
 
-- **Miner registry presence:** The project has a recorded miner slug `telegraph-verity-intelligence` and Miner ID `5530`; the automated live-registry check only confirms catalogue presence/activation.
-- **Historical registration note:** Earlier releases used Telegraph Integrate for miner registration. It is not the submission destination for the current evaluation-material workstream. The Season II pilot uses Anjoman Evaluate for preference pairs; the owner performs any upload and signing.
-- **Public explorer:** https://explorer.telegraphprotocol.com/miners/telegraph-verity-intelligence
-- **Production API:** https://telegraph-verity-intelligence-api.onrender.com
-- **API status endpoints:** `GET /health` and `GET /intents`.
-- **Intent implementation:** The 29-intent Season II batch is merged into `foundation/verity-20-intents` and deployed to Render. The service build and startup succeeded; verify the live count using `GET /intents`. URL_SAFE requires `GOOGLE_SAFE_BROWSING_API_KEY`, THREAT_IP_REPUTATION requires `ABUSEIPDB_API_KEY`, and THREAT_INTELLIGENCE requires `OTX_API_KEY` in the Render service environment. Without a required key, each handler abstains with `insufficient_evidence` rather than inventing a reputation result. CODE_REVIEW is bounded static heuristics, not a full semantic audit.
-- **Scoring module (WASM):** Not yet built or registered. Telegraph scoring modules are separate from Miner APIs and score one canonical Intent at a time; see the official [Build a Scoring Module guide](https://docs.telegraphprotocol.com/docs/scoring/build-a-scoring-module).
-- **CI/deployment:** GitHub Actions verifies typecheck, build, tests, and Telegraph tooling. Render is the production hosting target.
+- **Miner identity:** Name `Telegraph Verity Intelligence`, slug `telegraph-verity-intelligence`, Miner ID `5530`.
+- **Production API:** <https://telegraph-verity-intelligence-api.onrender.com>
+- **Status and capability endpoints:** `GET /health`, `GET /intents`, and `GET /miner.yaml`.
+- **Intent request:** `POST /v1/intent` accepts `{"intent":"CANONICAL_INTENT","input":{...}}` or Telegraph typed parameters as `{"intent":"CANONICAL_INTENT","params":{...}}`. The selected intent is required; the server returns HTTP 400 if it is missing and does not infer an intent from a generic `query` field.
+- **Direct request mappings:** The served YAML defines `intent_mapping` for `FACT_CHECK_GENERAL` and `SSL_VERIFICATION_CERT`. The mappings add the selected intent to the shared endpoint request and map their typed output fields. Telegraph documents that nodes with `INTENT_MAPPING_ENABLED` off ignore these mappings, so confirm the behavior with a new signal after updating the registration.
+- **Provider limits:** Results depend on the configured provider credentials and upstream availability. No match from a reputation feed is not proof that an indicator or URL is benign. Unknown threat-actor names return an unverified result without a benign classification. SLA compliance remains unavailable without historical uptime evidence and an authoritative target.
+- **Scoring:** A declared intent, a reachable handler, and a passing local test do not establish per-intent traffic, evaluator use, or a score. Scoring resolution and leaderboard results must be checked from the live Telegraph endpoints/dashboard.
+- **Current deployment (2026-11-17):** The Render service is configured for `main` and deployed commit `d908876`. Its health endpoint returned HTTP 200; its YAML endpoint returned the 35-intent config.
+- **Registration update pending:** The live registry currently shows registration `5092` active with the prior YAML hash. Registration `5067` is deregistered. The owner must validate and submit the updated YAML against active registration `5092`; `updateMiner` creates a new registration ID while preserving the miner identity.
+
+### Current submission YAML
+
+- URL: <https://telegraph-verity-intelligence-api.onrender.com/miner.yaml>
+
+The URL is public. Re-fetch the YAML and compute its SHA-256 immediately before submitting an update. Anjoman's [miner registration guide](https://anjoman.ai/docs/miners/miner-registration) specifies SHA-256, not keccak256.
 
 ## Source of Intent Selection
 
-`miner.yaml` and the local runtime catalogue have different scopes and names. Do not infer platform registration from `/intents`; verify the exact names against the live canonical registry and Explorer. Evaluation-material preparation does not change either manifest.
+Use the live registry and the Render-served YAML to verify registration scope. `/intents` reports the local runtime catalogue and is not, by itself, evidence that an intent is registered or scored.
 
 ## Season II evaluation material
 
@@ -78,8 +94,7 @@ The first Anjoman preference-pair pilot for `THREAT_INTELLIGENCE_INDICATOR` was 
 
 ## Next Steps
 
-1. Run `npm run typecheck`, `npm run build`, and `npm test` for local checks. The Render smoke workflow sends production requests; do not run it unless those effects are explicitly approved.
-2. Configure `GOOGLE_SAFE_BROWSING_API_KEY`, `ABUSEIPDB_API_KEY`, and `OTX_API_KEY` in Render if provider-backed reputation results are required; without these, the handlers abstain with `insufficient_evidence`.
-3. Configure `REGRESSION_ALLOWED_HOSTS` before using REGRESSION_VERIFY; it only executes read-only GET probes. CODE_PATCH_VERIFY uses the public GitHub Checks API; configure `GITHUB_TOKEN` only if higher API rate limits are needed.
-4. Monitor the submitted Anjoman pilot after the next epoch rollover and look for evidence of actual evaluator use. Eligibility alone does not confirm use or rewards.
-5. Choose any next evaluation-material Intent based on the first pilot's rollover/use results. Expand plagiarism checking only after adding a reliable, permissioned comparison corpus and measuring false positives/negatives.
+1. Validate the deployed YAML through the Anjoman dashboard, then have the owner update the active registration with the Render URL and its freshly computed SHA-256.
+2. After Anjoman accepts the update, verify the new registration ID, active status, YAML hash, and one correctly formed signal per mapped intent.
+3. Use actual request logs, signal hashes, and per-intent score records to guide further improvements; do not infer individual intent performance from global rank.
+4. Keep evaluation pairs and evidence labels in the ignored `private-evaluation/` directory. Do not commit or publish them.
