@@ -56,6 +56,18 @@ export async function detectAiText(
     };
   }
 
+  if (Buffer.byteLength(normalized, "utf8") > 256) {
+    return {
+      intent: "AI_TEXT_DETECTION",
+      verdict: "rejected",
+      confidence: 1,
+      answer: { text: normalized, signal: "indeterminate", ai_probability: null, indicators: [] },
+      evidence: [],
+      uncertainty: [{ code: "ai_text_too_large", message: "Text must be 256 UTF-8 bytes or fewer for this Intent." }],
+      retrieved_at: retrievedAt
+    };
+  }
+
   if (!options.detectImpl) {
     return {
       intent: "AI_TEXT_DETECTION",
@@ -133,18 +145,27 @@ export async function detectAiText(
       retrieved_at: retrievedAt
     };
   } catch (error) {
-    const providerCode = error instanceof Error && /^pangram_(?:http_(?:401|402|403|404|422|429|5\d\d)|timeout|task_failed|invalid_response|invalid_fractions|response_too_large)$/.test(error.message)
+    const providerCode = error instanceof Error && /^pangram_(?:(?:models_)?http_(?:400|401|402|403|404|422|429|5\d\d)|models_invalid_response|timeout|task_failed|invalid_response|invalid_fractions|response_too_large|input_too_large)$/.test(error.message)
       ? error.message
       : "pangram_unavailable";
-    const message = providerCode === "pangram_http_401" || providerCode === "pangram_http_403"
+    const upstreamStatus = providerCode.match(/http_(\d{3})$/)?.[1];
+    const message = upstreamStatus === "401"
       ? "Pangram rejected the configured API credential."
-      : providerCode === "pangram_http_402"
+      : upstreamStatus === "402"
         ? "Pangram reports that the API account has insufficient credits."
-        : providerCode === "pangram_http_429"
+        : upstreamStatus === "403"
+          ? "Pangram denied access to the selected model or task for this API account."
+        : upstreamStatus === "422"
+          ? "Pangram rejected the text or selected model; the provider returned no classification."
+        : upstreamStatus === "429"
           ? "Pangram rate limit was reached."
+          : upstreamStatus?.startsWith("5")
+            ? "Pangram's detection service is temporarily unavailable."
           : providerCode === "pangram_timeout"
             ? "Pangram did not complete the detection before the request timeout."
             : "Pangram could not provide a valid AI-text detection result.";
+    // Keep production diagnostics useful without logging user text or credentials.
+    console.warn(JSON.stringify({ event: "ai_text_detection_provider_failure", provider_code: providerCode }));
     return unavailable(normalized, retrievedAt, providerCode, message);
   }
 }
