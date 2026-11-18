@@ -46,6 +46,13 @@ function normalizeHeadlines(raw: unknown): NormalizedHeadline[] {
     }
     if (!title || !sourceId || (url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) continue;
     url.hash = "";
+    // Treat common analytics variants of the same story as one source URL.
+    for (const key of [...url.searchParams.keys()]) {
+      const normalizedKey = key.toLowerCase();
+      if (normalizedKey.startsWith("utm_") || ["gclid", "fbclid", "mc_cid", "mc_eid"].includes(normalizedKey)) {
+        url.searchParams.delete(key);
+      }
+    }
     const normalizedUrl = url.toString();
     if (seenUrls.has(normalizedUrl)) continue;
     seenUrls.add(normalizedUrl);
@@ -65,7 +72,9 @@ function normalizeHeadlines(raw: unknown): NormalizedHeadline[] {
 }
 
 function resultLimit(value: number | undefined): number {
-  return Number.isFinite(value) ? Math.min(50, Math.max(1, Math.floor(value!))) : 10;
+  // The configured RSS provider returns at most ten entries; keep injected
+  // sources under the same bound so response size and ordering stay stable.
+  return Number.isFinite(value) ? Math.min(10, Math.max(1, Math.floor(value!))) : 10;
 }
 
 export async function newsHeadlines(
@@ -83,6 +92,18 @@ export async function newsHeadlines(
       answer: { topic: "", headlines: [] },
       evidence: [],
       uncertainty: [{ code: "empty_topic", message: "A news topic is required." }],
+      retrieved_at: retrievedAt
+    };
+  }
+
+  if (Buffer.byteLength(normalized, "utf8") > 256) {
+    return {
+      intent: "NEWS_HEADLINES",
+      verdict: "rejected",
+      confidence: 1,
+      answer: { topic: normalized, headlines: [] },
+      evidence: [],
+      uncertainty: [{ code: "topic_too_long", message: "The topic must be 256 UTF-8 bytes or fewer." }],
       retrieved_at: retrievedAt
     };
   }
@@ -105,7 +126,17 @@ export async function newsHeadlines(
   try {
     const raw = await options.fetchImpl(normalized);
     if (!Array.isArray(raw)) throw new Error("invalid_headlines_response");
-    const selected = normalizeHeadlines(raw).slice(0, resultLimit(options.max_results));
+    // Feeds may rank by relevance or return loosely ordered entries. The
+    // canonical top_headline is the first item, so put the newest dated story
+    // first and keep undated entries after dated ones. URL breaks ties.
+    const selected = normalizeHeadlines(raw).sort((left, right) => {
+      if (left.published_at && right.published_at) {
+        return right.published_at.localeCompare(left.published_at) || left.url.localeCompare(right.url);
+      }
+      if (left.published_at) return -1;
+      if (right.published_at) return 1;
+      return left.url.localeCompare(right.url);
+    }).slice(0, resultLimit(options.max_results));
 
     const evidence = selected.map((item) => normalizeEvidence({
       source_id: item.source_id,
