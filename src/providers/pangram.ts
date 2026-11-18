@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export interface PangramResult {
   signal: "ai_likely" | "human_likely" | "mixed" | "indeterminate";
   ai_probability: number | null;
@@ -13,6 +15,9 @@ interface PangramOptions {
   timeoutMs?: number;
   now?: () => number;
 }
+
+const MODEL_CACHE_MS = 5 * 60_000;
+const modelCache = new Map<string, { model: string; expiresAt: number }>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -69,16 +74,37 @@ export async function pangramDetect(text: string, options: PangramOptions = {}):
 
   try {
     const headers = { "content-type": "application/json", "x-api-key": apiKey };
+    const keyFingerprint = createHash("sha256").update(apiKey).digest("hex");
+    const now = options.now ?? Date.now;
+    let model = modelCache.get(keyFingerprint);
+    if (!model || model.expiresAt <= now()) {
+      const available = await fetcher("https://text.external-api.pangram.com/models", {
+        method: "GET", headers: { "x-api-key": apiKey, accept: "application/json" }, signal: controller.signal
+      });
+      if (!available.ok) throw new Error(`pangram_models_http_${available.status}`);
+      const modelResponse = await readBoundedJson(available, 16_384) as unknown;
+      const selectors = isRecord(modelResponse) && Array.isArray(modelResponse.models)
+        ? modelResponse.models.filter((item): item is string => typeof item === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(item))
+        : [];
+      if (selectors.length === 0) throw new Error("pangram_models_invalid_response");
+      const selected = selectors.includes("pangram-4") ? "pangram-4" : selectors.includes("default") ? "default" : selectors[0]!;
+      model = { model: selected, expiresAt: now() + MODEL_CACHE_MS };
+      modelCache.set(keyFingerprint, model);
+      if (modelCache.size > 16) {
+        const oldest = modelCache.keys().next().value;
+        if (oldest) modelCache.delete(oldest);
+      }
+    }
     const submitted = await fetcher("https://text.external-api.pangram.com/task", {
-      method: "POST", headers, body: JSON.stringify({ text, public_dashboard_link: false }), signal: controller.signal
+      method: "POST", headers, body: JSON.stringify({ text, model: model.model, public_dashboard_link: false }), signal: controller.signal
     });
     if (!submitted.ok) throw new Error(`pangram_http_${submitted.status}`);
     const task = await readBoundedJson(submitted, 16_384) as unknown;
     if (!isRecord(task) || typeof task.task_id !== "string" || !/^[a-f0-9-]{20,}$/i.test(task.task_id)) throw new Error("pangram_invalid_task");
 
     let delay = 250;
-    while ((options.now ?? Date.now)() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(1, deadline - (options.now ?? Date.now)()))));
+    while (now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(1, deadline - now()))));
       const result = await fetcher(`https://text.external-api.pangram.com/task/${encodeURIComponent(task.task_id)}`, {
         method: "GET", headers: { "x-api-key": apiKey }, signal: controller.signal
       });

@@ -75,10 +75,24 @@ test("AI text detection rejects empty content before calling the detector", asyn
   assert.equal(called, false);
 });
 
+test("AI text detection rejects text over the canonical UTF-8 byte limit before provider access", async () => {
+  let called = false;
+  const result = await detectAiText("é".repeat(129), {
+    detectImpl: async () => {
+      called = true;
+      return { signal: "indeterminate", ai_probability: null, indicators: [] };
+    }
+  });
+  assert.equal(result.verdict, "rejected");
+  assert.equal(result.uncertainty[0]?.code, "ai_text_too_large");
+  assert.equal(called, false);
+});
+
 test("AI text detection preserves safe Pangram credit and credential diagnostics", async () => {
   for (const [error, code, message] of [
     ["pangram_http_402", "pangram_http_402", /insufficient credits/],
-    ["pangram_http_401", "pangram_http_401", /rejected the configured API credential/]
+    ["pangram_http_401", "pangram_http_401", /rejected the configured API credential/],
+    ["pangram_models_http_503", "pangram_models_http_503", /temporarily unavailable/]
   ]) {
     const result = await detectAiText("short text", { detectImpl: async () => { throw new Error(error); } });
     assert.equal(result.uncertainty[0]?.code, code);

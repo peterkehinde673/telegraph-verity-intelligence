@@ -12,15 +12,38 @@ function fakeFetch(payload) {
   let polls = 0;
   return async (url, init) => {
     assert.equal(init.headers["x-api-key"], "test-key");
+    if (url === "https://text.external-api.pangram.com/models") {
+      assert.equal(init.method, "GET");
+      return Response.json({ models: ["default", "pangram-4"] });
+    }
     if (init.method === "POST") {
       assert.equal(url, "https://text.external-api.pangram.com/task");
-      assert.deepEqual(JSON.parse(init.body), { text: "sample text", public_dashboard_link: false });
+      assert.deepEqual(JSON.parse(init.body), { text: "sample text", model: "pangram-4", public_dashboard_link: false });
       return Response.json({ task_id: "123e4567-e89b-12d3-a456-426614174000" });
     }
     polls++;
     return Response.json(payload);
   };
 }
+
+test("Pangram uses the default selector when Pangram 4 is not enabled for the API key", async () => {
+  const calls = [];
+  const result = await pangramDetect("sample text", {
+    apiKey: "default-model-test-key",
+    timeoutMs: 1000,
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), method: init.method });
+      if (String(url).endsWith("/models")) return Response.json({ models: ["default"] });
+      if (init.method === "POST") {
+        assert.deepEqual(JSON.parse(init.body), { text: "sample text", model: "default", public_dashboard_link: false });
+        return Response.json({ task_id: "223e4567-e89b-12d3-a456-426614174000" });
+      }
+      return Response.json(done("Human", [0, 0, 1]));
+    }
+  });
+  assert.equal(result.signal, "human_likely");
+  assert.deepEqual(calls.map(call => call.method), ["GET", "POST", "GET"]);
+});
 
 for (const [label, expected] of [["AI Detected", "ai_likely"], ["Human", "human_likely"], ["Mixed", "mixed"], ["Uncertain", "indeterminate"], ["AI", "ai_likely"]]) {
   test(`Pangram maps documented ${label} class without exposing window text`, async () => {
