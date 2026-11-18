@@ -32,13 +32,14 @@ test("Season II URL_SAFE rejects non-HTTP URLs without network access", async ()
   assert.equal(response.verdict, "rejected");
 });
 
-test("Season II URL_SAFE abstains when Safe Browsing is not configured", async () => {
-  await withoutEnv(["GOOGLE_SAFE_BROWSING_API_KEY"], async () => {
-    const response = await INTENT_HANDLERS.URL_SAFE({ url: "https://example.com/" });
-    assertContract(response, "URL_SAFE");
-    assert.equal(response.verdict, "insufficient_evidence");
-    assert.equal(response.uncertainty[0].code, "reputation_source_unconfigured");
+test("Season II URL_SAFE abstains when the public warning-list lookup fails", async () => {
+  const response = await checkUrlSafe("https://example.com/", {
+    certLookupImpl: async () => { throw new Error("controlled provider failure"); },
+    now: () => "2026-10-12T00:00:00.000Z"
   });
+  assertContract(response, "URL_SAFE");
+  assert.equal(response.verdict, "insufficient_evidence");
+  assert.equal(response.uncertainty[0].code, "reputation_lookup_failed");
 });
 
 test("Season II THREAT_IP_REPUTATION rejects malformed IP addresses", async () => {
@@ -121,7 +122,7 @@ test("Season II URL_SAFE returns a feed-qualified non-match using a controlled p
   });
   assertContract(response, "URL_SAFE");
   assert.equal(response.verdict, "not_found");
-  assert.equal(response.answer.safe_on_checked_feeds, true);
+  assert.equal(response.answer.safe_on_checked_feeds, false);
   assert.ok(response.uncertainty.some(item => item.code === "feed_non_match_is_not_a_guarantee"));
 });
 

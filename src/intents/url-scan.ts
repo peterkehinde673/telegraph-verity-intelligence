@@ -4,6 +4,7 @@ import * as https from "node:https";
 import { isIP } from "node:net";
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
+import { parseHttpUrl } from "./http-url.js";
 
 const MAX_REDIRECTS = 5;
 
@@ -168,29 +169,24 @@ export async function scanUrl(
   const retrievedAt = options.now?.() ?? new Date().toISOString();
   const raw = input.trim();
 
-  let current: URL;
-  try {
-    current = new URL(raw);
-  } catch {
+  let current = parseHttpUrl(raw);
+  if (!current) {
+    let unsupportedScheme = false;
+    try {
+      const parsed = new URL(raw);
+      unsupportedScheme = parsed.protocol !== "http:" && parsed.protocol !== "https:";
+    } catch {
+      // The value is malformed rather than a valid URL using an unsupported scheme.
+    }
     return {
       intent: "URL_SCAN",
       verdict: "rejected",
       confidence: 1,
       answer: { input_url: raw, redirect_count: 0, redirects: [], hostname: "" },
       evidence: [],
-      uncertainty: [{ code: "invalid_url", message: "The supplied value is not a valid URL." }],
-      retrieved_at: retrievedAt
-    };
-  }
-
-  if (current.protocol !== "http:" && current.protocol !== "https:") {
-    return {
-      intent: "URL_SCAN",
-      verdict: "rejected",
-      confidence: 1,
-      answer: { input_url: raw, redirect_count: 0, redirects: [], hostname: current.hostname },
-      evidence: [],
-      uncertainty: [{ code: "unsupported_scheme", message: "Only HTTP and HTTPS URLs are supported." }],
+      uncertainty: [unsupportedScheme
+        ? { code: "unsupported_scheme", message: "Only HTTP and HTTPS URLs are supported." }
+        : { code: "invalid_url", message: "The supplied value is not a valid URL." }],
       retrieved_at: retrievedAt
     };
   }

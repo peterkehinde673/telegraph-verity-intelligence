@@ -166,7 +166,7 @@ test("canonical URL Safe handler uses its injected provider and preserves the no
   });
   assert.equal(result.answer.verdict, "Unknown");
   assert.equal(result.answer.detections, 0);
-  assert.match(result.answer.summary, /not proof that the URL is safe/i);
+  assert.match(result.answer.summary, /does not establish that the URL is safe/i);
   assert.deepEqual(validateVerityResponse(result, "URL_SAFE_GENERAL"), []);
 });
 
@@ -254,7 +254,7 @@ test("canonical threat indicator rejects malformed OTX HTTP 200 as provider unav
       )
     }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  await assert.rejects(handler({ indicator: "example.com" }), error => {
+  await assert.rejects(handler({ indicator: "8.8.8.8" }), error => {
     assert.equal(error.name, "IntentProviderUnavailableError");
     assert.match(error.message, /no configured threat-intelligence provider returned a usable result/i);
     return true;

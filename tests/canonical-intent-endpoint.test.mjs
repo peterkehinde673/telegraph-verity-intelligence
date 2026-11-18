@@ -77,7 +77,7 @@ test("the HTTP endpoint returns a valid abstention when evidence is unavailable 
     const threatResponse = await fetch(`http://127.0.0.1:${port}/v1/intent`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ intent: "THREAT_INTELLIGENCE_INDICATOR", indicator: "example.com" })
+      body: JSON.stringify({ intent: "THREAT_INTELLIGENCE_INDICATOR", indicator: "8.8.8.8" })
     });
     assert.equal(threatResponse.status, 503);
     const threatPayload = await threatResponse.json();

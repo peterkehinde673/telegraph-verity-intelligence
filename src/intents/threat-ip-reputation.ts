@@ -16,20 +16,22 @@ export interface ThreatIpReputationAnswer {
 
 export interface ThreatIpReputationOptions {
   lookupImpl?: (ip: string) => Promise<Omit<ThreatIpReputationAnswer, "ip_address" | "provider">>;
+  timeoutMs?: number;
   now?: () => string;
 }
 
 export async function abuseIpDbLookup(
   ip: string,
   apiKey: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 10_000
 ): Promise<Omit<ThreatIpReputationAnswer, "ip_address" | "provider">> {
   const endpoint = new URL("https://api.abuseipdb.com/api/v2/check");
   endpoint.searchParams.set("ipAddress", ip);
   endpoint.searchParams.set("maxAgeInDays", "90");
   const response = await fetchImpl(endpoint, {
     headers: { Key: apiKey, Accept: "application/json" },
-    signal: AbortSignal.timeout(10_000)
+    signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) throw new Error(`AbuseIPDB returned HTTP ${response.status}.`);
 
@@ -80,7 +82,7 @@ export async function checkThreatIpReputation(
   }
 
   const lookup = options.lookupImpl ?? (process.env.ABUSEIPDB_API_KEY
-    ? (address: string) => abuseIpDbLookup(address, process.env.ABUSEIPDB_API_KEY!)
+    ? (address: string) => abuseIpDbLookup(address, process.env.ABUSEIPDB_API_KEY!, fetch, options.timeoutMs)
     : undefined);
 
   if (!lookup) {

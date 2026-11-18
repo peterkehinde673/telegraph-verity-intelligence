@@ -107,7 +107,14 @@ export async function newsSearch(
     const raw = await options.searchImpl(normalized);
     if (!Array.isArray(raw)) throw new Error("invalid_news_response");
     const limit = resultLimit(options.max_results);
-    const selected = normalizeArticles(raw).slice(0, limit);
+    // News feeds can rank for relevance; order the returned evidence by its
+    // actual publication time so the lead result is the newest dated report.
+    const selected = normalizeArticles(raw).sort((left, right) => {
+      if (left.published_at && right.published_at) return right.published_at.localeCompare(left.published_at) || left.url.localeCompare(right.url);
+      if (left.published_at) return -1;
+      if (right.published_at) return 1;
+      return left.url.localeCompare(right.url);
+    }).slice(0, limit);
 
     const evidence = selected.map((item) => normalizeEvidence({
       source_id: item.source_id,

@@ -25,6 +25,7 @@ export interface ThreatIntelligenceOptions {
     pulse_count: number;
     pulses: ThreatIntelligencePulse[];
   }>;
+  timeoutMs?: number;
   now?: () => string;
 }
 
@@ -58,7 +59,8 @@ export async function alienVaultOtxLookup(
   indicator: string,
   type: ThreatIndicatorType,
   apiKey: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 10_000
 ): Promise<{ pulse_count: number; pulses: ThreatIntelligencePulse[] }> {
   const otxType = type === "ip" ? (isIP(indicator) === 6 ? "IPv6" : "IPv4")
     : ["sha256", "sha1", "md5"].includes(type) ? "file"
@@ -72,7 +74,7 @@ export async function alienVaultOtxLookup(
     try {
       response = await fetchImpl(endpoint, {
         headers: { "X-OTX-API-KEY": apiKey, accept: "application/json" },
-        signal: AbortSignal.timeout(10_000)
+        signal: AbortSignal.timeout(timeoutMs)
       });
     } catch (error) {
       const errorName = error instanceof Error ? error.name : "";
@@ -152,7 +154,7 @@ export async function lookupThreatIntelligence(
   }
 
   const lookup = options.lookupImpl ?? (process.env.OTX_API_KEY
-    ? (indicator: string, indicatorType: ThreatIndicatorType) => alienVaultOtxLookup(indicator, indicatorType, process.env.OTX_API_KEY!)
+    ? (indicator: string, indicatorType: ThreatIndicatorType) => alienVaultOtxLookup(indicator, indicatorType, process.env.OTX_API_KEY!, fetch, options.timeoutMs)
     : undefined);
   if (!lookup) {
     return {
