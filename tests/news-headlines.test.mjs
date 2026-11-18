@@ -33,6 +33,44 @@ test("news headlines applies the configured result limit", async () => {
   assert.equal(result.answer.headlines.length, 1);
 });
 
+test("news headlines orders the freshest dated story first and keeps undated items last", async () => {
+  const result = await newsHeadlines("technology", {
+    fetchImpl: async () => [
+      { title: "Older story", url: "https://news.example/older", source_id: "older", published_at: "2026-10-01T12:00:00Z" },
+      { title: "Undated story", url: "https://news.example/undated", source_id: "undated" },
+      { title: "Newest story", url: "https://news.example/newest", source_id: "newest", published_at: "2026-10-03T12:00:00Z" }
+    ]
+  });
+
+  assert.deepEqual(result.answer.headlines.map(item => item.title), ["Newest story", "Older story", "Undated story"]);
+});
+
+test("news headlines deduplicates tracking URL variants", async () => {
+  const result = await newsHeadlines("technology", {
+    fetchImpl: async () => [
+      { title: "Story", url: "https://news.example/story?utm_source=feed", source_id: "story:1" },
+      { title: "Story duplicate", url: "https://news.example/story?utm_source=other", source_id: "story:2" }
+    ]
+  });
+
+  assert.equal(result.answer.headlines.length, 1);
+  assert.equal(result.answer.headlines[0]?.url, "https://news.example/story");
+});
+
+test("news headlines enforces the canonical 256 UTF-8 byte topic limit before source access", async () => {
+  let called = false;
+  const result = await newsHeadlines("é".repeat(129), {
+    fetchImpl: async () => {
+      called = true;
+      return [];
+    }
+  });
+
+  assert.equal(result.verdict, "rejected");
+  assert.equal(result.uncertainty[0]?.code, "topic_too_long");
+  assert.equal(called, false);
+});
+
 test("news headlines drops malformed and duplicate records and normalizes publication dates", async () => {
   const result = await newsHeadlines("technology", {
     fetchImpl: async () => [
