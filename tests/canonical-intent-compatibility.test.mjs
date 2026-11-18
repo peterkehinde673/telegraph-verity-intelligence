@@ -166,7 +166,7 @@ test("canonical URL Safe handler uses its injected provider and preserves the no
   });
   assert.equal(result.answer.verdict, "Unknown");
   assert.equal(result.answer.detections, 0);
-  assert.match(result.answer.summary, /not proof that the URL is safe/i);
+  assert.match(result.answer.summary, /does not establish that the URL is safe/i);
   assert.deepEqual(validateVerityResponse(result, "URL_SAFE_GENERAL"), []);
 });
 
@@ -234,12 +234,13 @@ test("canonical threat indicator recognizes reviewed MITRE ATT&CK actor names as
 
 test("canonical threat indicator leaves an unknown actor unverified instead of returning malicious=false", async () => {
   const handler = createIntentHandlers().THREAT_INTELLIGENCE_INDICATOR;
-  await assert.rejects(handler({ indicator: "UNLISTED-CYBER-OPERATOR-2042" }), error => {
-    assert.equal(error.name, "IntentProviderUnavailableError");
-    assert.match(error.message, /unknown or unverified/i);
-    assert.match(error.message, /no benign classification/i);
-    return true;
-  });
+  const result = await handler({ indicator: "UNLISTED-CYBER-OPERATOR-2042" });
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.answer.assessment, "unknown");
+  assert.equal(Object.hasOwn(result.answer, "malicious"), false);
+  assert.equal(result.evidence.length, 0);
+  assert.match(result.uncertainty[0].message, /does not establish that the actor is benign or malicious/i);
+  assert.deepEqual(validateVerityResponse(result, "THREAT_INTELLIGENCE_INDICATOR"), []);
 });
 
 test("canonical threat indicator rejects malformed OTX HTTP 200 as provider unavailable", async () => {
@@ -253,7 +254,7 @@ test("canonical threat indicator rejects malformed OTX HTTP 200 as provider unav
       )
     }
   }).THREAT_INTELLIGENCE_INDICATOR;
-  await assert.rejects(handler({ indicator: "example.com" }), error => {
+  await assert.rejects(handler({ indicator: "8.8.8.8" }), error => {
     assert.equal(error.name, "IntentProviderUnavailableError");
     assert.match(error.message, /no configured threat-intelligence provider returned a usable result/i);
     return true;

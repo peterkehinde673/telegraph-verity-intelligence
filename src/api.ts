@@ -155,12 +155,13 @@ function adaptCanonicalResponse(
 
   if (intent === "NEWS_SEARCH_GENERAL") {
     const results = rows(answer.results);
-    const text = safeBrief(results.map((item) => ({
-      title: typeof item.title === "string" ? item.title : "Untitled result",
-      excerpt: typeof item.excerpt === "string" && item.excerpt.trim() ? item.excerpt.trim() : "No excerpt was provided by the source."
-    })));
+    const lead = results[0];
+    const leadTitle = typeof lead?.title === "string" ? lead.title.trim() : "";
+    const leadExcerpt = typeof lead?.excerpt === "string" ? lead.excerpt.trim() : "";
+    const text = leadExcerpt || leadTitle || "No current news results were returned for this query.";
     const sources = [...new Set(response.evidence.map((item) => item.url ?? item.title ?? item.source_id))];
-    const brief = canonicalBrief(text);
+    const firstSentence = text.match(/^(.+?[.!?])(?:\s|$)/)?.[1] ?? text;
+    const brief = canonicalBrief(firstSentence);
     return {
       ...response,
       answer: text,
@@ -451,13 +452,14 @@ function adaptCanonicalResponse(
     const matches = rows(answer.matches);
     const unavailable = response.verdict === "insufficient_evidence";
     const verdict = unavailable ? "Unknown" : matches.length > 0 ? "Malicious" : "Unknown";
-    const detections = matches.length > 0 ? 1 : 0;
+    const detections = new Set(matches.flatMap(match => typeof match.source === "string" ? [match.source] : [])).size;
+    const provider = typeof answer.provider === "string" ? answer.provider : "checked reputation feeds";
     const url = typeof answer.normalized_url === "string" ? answer.normalized_url : typeof answer.input_url === "string" ? answer.input_url : "";
     const summary = unavailable
       ? "The reputation provider did not return a usable result."
       : matches.length > 0
-        ? `Google Safe Browsing returned ${matches.length} threat match record(s); one provider was queried.`
-        : "Google Safe Browsing returned no match. This is not proof that the URL is safe.";
+        ? `${provider} returned threat-match evidence; this is a source report, not independent proof of harmful activity.`
+        : `No match was found in the checked feed(s) (${provider}). This does not establish that the URL is safe.`;
     return { ...response, answer: { url, verdict, detections, summary }, details: answer, url, canonical_verdict: verdict, detections, summary };
   }
 
@@ -526,19 +528,24 @@ function adaptCanonicalResponse(
     }
     const matches = rows(answer.matches);
     const url = typeof answer.normalized_url === "string" ? answer.normalized_url : "";
+    const provider = typeof answer.provider === "string" ? answer.provider : "checked reputation feeds";
     if (response.verdict === "not_found" && matches.length === 0) {
-      const message = "Google Safe Browsing found no match in the queried lists at retrieval time. This is not a guarantee that the URL is safe or harmless.";
+      const message = `No match in the queried lists at retrieval time (${provider}). This is not proof that the URL is safe or harmless.`;
       return {
         ...response,
         verdict: "uncertain",
         confidence: 0,
-        answer: { safe: true },
+        answer: {
+          safe: true,
+          assessment: "no_match",
+          summary: `No match was found in the checked feeds (${provider}) at retrieval time. The boolean reflects only those feeds and does not guarantee that the URL is safe.`
+        },
         details: {
-          provider: "Google Safe Browsing",
+          provider,
           checked_url: url,
           matches,
           assessment: "no_match_on_checked_lists",
-          scope: "No match in the queried Google Safe Browsing lists at retrieval time; not a guarantee of safety."
+          scope: `No match in the checked feeds (${provider}) at retrieval time; not a guarantee of safety.`
         },
         uncertainty: [{ code: "feed_non_match_not_a_guarantee", message }],
         safe: true
@@ -555,10 +562,10 @@ function adaptCanonicalResponse(
           assessment: unavailable ? "unavailable" : "inconclusive",
           detections: 0,
           summary: unavailable
-            ? "The configured URL reputation provider did not return a usable result."
-            : "Google Safe Browsing returned no match. The result is inconclusive and does not establish that the URL is safe."
+            ? "The configured URL reputation feeds did not return a usable result."
+            : `No match was found in the checked feeds (${provider}). The result is inconclusive and does not establish that the URL is safe.`
         },
-        details: { provider: "Google Safe Browsing", checked_url: url, matches, scope: "A no-match is not a guarantee of harmlessness." },
+        details: { provider, checked_url: url, matches, scope: "A no-match is not a guarantee of harmlessness." },
         uncertainty: response.uncertainty.length
           ? response.uncertainty
           : [{ code: "feed_non_match_inconclusive", message: "No match was returned by the queried feed; this does not establish that the URL is safe." }]
@@ -567,7 +574,7 @@ function adaptCanonicalResponse(
     return {
       ...response,
       answer: { safe: false },
-      details: { provider: "Google Safe Browsing", checked_url: url, matches, scope: "A positive feed match is evidence of a threat; a no-match is inconclusive." },
+      details: { provider, checked_url: url, matches, scope: "A positive feed match is evidence of a threat; a no-match is inconclusive." },
       safe: false
     };
   }
@@ -595,22 +602,22 @@ function adaptCanonicalResponse(
   }
 
   if (intent === "REGRESSION_VERIFY_GENERAL") {
-    const input = asRecord(canonicalInput) ?? {};
-    const change = typeof input.change === "string" ? input.change : "";
+    const regressionFound = answer.regression_found === true;
+    const verdict = answer.verdict === "pass" || answer.verdict === "fail" || answer.verdict === "inconclusive"
+      ? answer.verdict
+      : "inconclusive";
+    const failingTests = Array.isArray(answer.failing_tests)
+      ? answer.failing_tests.filter((item): item is string => typeof item === "string")
+      : [];
+    const summary = typeof answer.summary === "string" ? answer.summary : "The available CI evidence was insufficient to assess this change.";
     return {
       ...response,
-      verdict: "insufficient_evidence",
-      confidence: 0,
-      answer: {
-        change,
-        assessment: "unavailable",
-        summary: "No trusted test baseline is configured to establish whether this change introduced a failure."
-      },
-      details: answer,
-      uncertainty: [{
-        code: "regression_baseline_unavailable",
-        message: "A change reference and failed CI result alone cannot establish causation. No trusted before/after test evidence is configured, so regression status remains unavailable."
-      }]
+      answer: { regression_found: regressionFound, verdict, failing_tests: failingTests, summary },
+      regression_found: regressionFound,
+      failing_tests: failingTests,
+      summary,
+      canonical_verdict: verdict,
+      details: answer
     };
   }
 

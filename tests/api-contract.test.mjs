@@ -430,8 +430,27 @@ test("canonical email DNS lookup maps NOERROR and NXDOMAIN without hiding resolv
   assert.deepEqual(validateVerityResponse(failedLookup, "EMAIL_SECURITY_GENERAL"), []);
 });
 
-test("SLA and regression routes report unavailable evidence without inventing scored values", async () => {
-  const router = createIntentRouter(createIntentHandlers());
+test("SLA abstains without uptime evidence and regression compares injected GitHub checks with a baseline", async () => {
+  const headSha = "abcdef0123456789";
+  const baselineSha = "1111111111111111";
+  const router = createIntentRouter(createIntentHandlers({
+    REGRESSION_VERIFY: {
+      fetchImpl: async input => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith(`/commits/${headSha}`)) return Response.json({ parents: [{ sha: baselineSha }] });
+        if (url.pathname.endsWith(`/commits/${headSha}/check-runs`)) return Response.json({
+          total_count: 1,
+          check_runs: [{ name: "tests", app: { name: "CI" }, status: "completed", conclusion: "failure", completed_at: "2026-11-05T12:00:00Z", html_url: "https://github.com/owner/repo/actions/runs/2" }]
+        });
+        if (url.pathname.endsWith(`/commits/${baselineSha}/check-runs`)) return Response.json({
+          total_count: 1,
+          check_runs: [{ name: "tests", app: { name: "CI" }, status: "completed", conclusion: "success", completed_at: "2026-11-04T12:00:00Z", html_url: "https://github.com/owner/repo/actions/runs/1" }]
+        });
+        throw new Error(`Unexpected GitHub API path: ${url.pathname}`);
+      },
+      now: () => "2026-11-05T13:00:00Z"
+    }
+  }));
   const sla = await router.dispatch({
     intent: "SLA_COMPLIANCE_GENERAL",
     input: { service: "example-api", period: "2026-10" }
@@ -445,12 +464,12 @@ test("SLA and regression routes report unavailable evidence without inventing sc
 
   const regression = await router.dispatch({
     intent: "REGRESSION_VERIFY_GENERAL",
-    input: { change: "owner/repo@abcdef0123456789" }
+    input: { change: `owner/repo@${headSha}` }
   });
-  assert.equal(regression.verdict, "insufficient_evidence");
-  assert.equal(regression.answer.change, "owner/repo@abcdef0123456789");
-  assert.equal(Object.hasOwn(regression.answer, "regression_found"), false);
-  assert.match(regression.uncertainty[0].message, /before\/after test evidence/i);
+  assert.equal(regression.verdict, "confirmed");
+  assert.equal(regression.answer.regression_found, true);
+  assert.equal(regression.answer.verdict, "fail");
+  assert.deepEqual(regression.answer.failing_tests, ["CI: tests"]);
   assert.deepEqual(validateVerityResponse(regression, "REGRESSION_VERIFY_GENERAL"), []);
 });
 
@@ -508,8 +527,10 @@ test("URL_SCAN_VERDICT scopes an empty successful lookup without claiming genera
   assert.equal(safe.verdict, "uncertain");
   assert.equal(safe.safe, true);
   assert.equal(safe.answer.safe, true);
+  assert.equal(safe.answer.assessment, "no_match");
+  assert.match(safe.answer.summary, /does not guarantee that the URL is safe/i);
   assert.match(safe.uncertainty[0].message, /no match in the queried lists at retrieval time/i);
-  assert.match(safe.uncertainty[0].message, /not a guarantee/i);
+  assert.match(safe.uncertainty[0].message, /not proof|not a guarantee/i);
   assert.deepEqual(validateVerityResponse(safe, "URL_SCAN_VERDICT"), []);
 
   const flaggedRouter = createIntentRouter(createIntentHandlers({

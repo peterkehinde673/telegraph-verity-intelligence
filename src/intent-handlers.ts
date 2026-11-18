@@ -33,7 +33,7 @@ import { checkThreatIpReputation } from "./intents/threat-ip-reputation.js";
 import { lookupThreatIntelligence } from "./intents/threat-intelligence.js";
 import { detectPlagiarism } from "./intents/plagiarism-detection.js";
 import { reviewSecurity } from "./intents/security-review.js";
-import { verifyRegression } from "./intents/regression-verify.js";
+import { verifyCanonicalRegression, verifyRegression, type RegressionVerifyOptions } from "./intents/regression-verify.js";
 import { verifyCodePatch } from "./intents/code-patch-verify.js";
 import { triageVulnerabilities } from "./intents/vulnerability-triage.js";
 import { cveLookupCvss, sentimentAnalysisGeneral, threatIntelligenceIndicator, vulnerabilityTriageGeneral, type ThreatIndicatorOptions } from "./intents/canonical-compatibility.js";
@@ -70,6 +70,7 @@ export interface IntentProviderDependencies {
   CONTENT_MODERATION?: ContentModerationOptions;
   URL_SCAN?: UrlScanOptions;
   URL_SAFE?: UrlSafeOptions;
+  REGRESSION_VERIFY?: RegressionVerifyOptions;
   EMAIL_SECURITY?: EmailSecurityOptions;
   MALWARE_DETECTION?: MalwareDetectionOptions;
   CVE_LOOKUP?: CveLookupOptions;
@@ -313,14 +314,16 @@ export function createIntentHandlers(
         ? { lookupImpl: (indicator: string) => malwareBazaarLookup(indicator, process.env.MALWAREBAZAAR_AUTH_KEY!) }
         : undefined);
       return threatIntelligenceIndicator(input, {
-        ...(providers.THREAT_INTELLIGENCE ? { otx: providers.THREAT_INTELLIGENCE } : {}),
+        otx: providers.THREAT_INTELLIGENCE ?? { timeoutMs: 4_000 },
         ...(malware ? { malware } : {}),
         ...(providers.URL_SAFE ? { url: providers.URL_SAFE } : {})
       } satisfies ThreatIndicatorOptions);
     }),
     PLAGIARISM_DETECTION: handler((input) => detectPlagiarism(input)),
     SECURITY_REVIEW: handler((input) => reviewSecurity(input)),
-    REGRESSION_VERIFY: handler((input) => verifyRegression(input)),
+    REGRESSION_VERIFY: handler((input) => Object.hasOwn(objectInput(input), "change")
+      ? verifyCanonicalRegression(input, providers.REGRESSION_VERIFY)
+      : verifyRegression(input)),
     CODE_PATCH_VERIFY: handler((input) => verifyCodePatch(input)),
     VULNERABILITY_TRIAGE: handler(async (input) => triageVulnerabilities(input)),
     VULNERABILITY_TRIAGE_GENERAL: handler((input) => vulnerabilityTriageGeneral(input, providers.CVE_LOOKUP)),

@@ -89,6 +89,8 @@ export interface VerityResponse<TAnswer = unknown> {
   commit?: string;
   pipeline?: string;
   conclusion?: string;
+  regression_found?: boolean;
+  failing_tests?: string[];
 }
 
 const VERDICTS: readonly VerityVerdict[] = [

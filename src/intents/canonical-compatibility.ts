@@ -11,12 +11,14 @@ import type { MalwareDetectionOptions } from "./malware-detection.js";
 import { detectMalware } from "./malware-detection.js";
 import type { UrlSafeOptions } from "./url-safe.js";
 import { checkUrlSafe } from "./url-safe.js";
+import type { ThreatIpReputationOptions } from "./threat-ip-reputation.js";
+import { checkThreatIpReputation } from "./threat-ip-reputation.js";
 
 type CanonicalThreatAnswer = {
   indicator: string;
   indicator_type: ThreatIndicatorType | "actor";
-  assessment: "no_match" | "reported_malicious";
-  malicious: boolean;
+  assessment: "no_match" | "reported_malicious" | "unknown";
+  malicious?: boolean;
   source?: string;
   pulse_count: number;
   pulses: Array<{ name: string; description?: string; created?: string; modified?: string; tags: string[] }>;
@@ -27,9 +29,10 @@ export interface ThreatIndicatorOptions {
   otx?: ThreatIntelligenceOptions;
   malware?: MalwareDetectionOptions;
   url?: UrlSafeOptions;
+  abuseIpDb?: ThreatIpReputationOptions;
 }
 type ThreatFeedOutcome = {
-  provider: "MalwareBazaar" | "Google Safe Browsing" | "AlienVault OTX";
+  provider: "MalwareBazaar" | "Google Safe Browsing" | "CERT Polska" | "AlienVault OTX" | "AbuseIPDB";
   matched: boolean;
   definitive: boolean;
   confidence: number;
@@ -102,9 +105,24 @@ function lookupThreatActor(indicator: string): VerityResponse<CanonicalThreatAns
   const normalized = canonicalThreatActorKey(indicator);
   const actor = records.find(item => item.key === normalized || item.id.toLocaleLowerCase("en-US") === normalized);
   if (!actor) {
-    throw new IntentProviderUnavailableError(
-      "The actor name is unknown or unverified in the configured MITRE ATT&CK reference; no benign classification was returned."
-    );
+    const retrievedAt = new Date().toISOString();
+    const message = "The actor name did not match the locally configured MITRE ATT&CK references. This is unverified and does not establish that the actor is benign or malicious.";
+    return {
+      intent: "THREAT_INTELLIGENCE_INDICATOR",
+      verdict: "insufficient_evidence",
+      confidence: 0,
+      answer: {
+        indicator,
+        indicator_type: "actor",
+        assessment: "unknown",
+        pulse_count: 0,
+        pulses: [],
+        summary: message
+      },
+      evidence: [],
+      uncertainty: [{ code: "actor_unverified", message }],
+      retrieved_at: retrievedAt
+    };
   }
 
   const retrievedAt = new Date().toISOString();
@@ -217,9 +235,10 @@ export async function threatIntelligenceIndicator(
   if (!type) return lookupThreatActor(indicator);
 
   const hasHashProvider = ["md5", "sha1", "sha256"].includes(type) && Boolean(options.malware?.lookupImpl || process.env.MALWAREBAZAAR_AUTH_KEY);
-  const hasUrlProvider = ["url", "domain"].includes(type) && Boolean(options.url?.lookupImpl || process.env.GOOGLE_SAFE_BROWSING_API_KEY);
+  const hasUrlProvider = ["url", "domain"].includes(type) && Boolean(options.url?.lookupImpl || options.url?.certLookupImpl || process.env.GOOGLE_SAFE_BROWSING_API_KEY || !options.url);
   const hasOtxProvider = Boolean(options.otx?.lookupImpl || process.env.OTX_API_KEY);
-  const jobs: Array<Promise<ThreatFeedOutcome | null>> = [];
+  const hasAbuseIpDbProvider = type === "ip" && Boolean(options.abuseIpDb?.lookupImpl || process.env.ABUSEIPDB_API_KEY);
+  const jobs: Array<Promise<ThreatFeedOutcome | ThreatFeedOutcome[] | null>> = [];
 
   if (hasHashProvider) {
     jobs.push((async () => {
@@ -242,17 +261,36 @@ export async function threatIntelligenceIndicator(
   if (hasUrlProvider) {
     jobs.push((async () => {
       const lookupUrl = type === "url" ? indicator : `https://${indicator}/`;
-      const result = await checkUrlSafe(lookupUrl, options.url);
+      const result = await checkUrlSafe(lookupUrl, {
+        ...options.url,
+        timeoutMs: options.url?.timeoutMs ?? 4_000
+      });
       const answer = record(result.answer);
       const matches = Array.isArray(answer.matches) ? answer.matches : [];
       if (result.verdict === "insufficient_evidence" || result.verdict === "rejected") return null;
-      if (result.verdict === "confirmed" && matches.length > 0 && result.evidence.length > 0) {
-        return { provider: "Google Safe Browsing", matched: true, definitive: true, confidence: result.confidence, evidence: result.evidence, pulse_count: 0, pulses: [] };
-      }
-      if (result.verdict === "not_found" && matches.length === 0 && result.evidence.length > 0) {
-        return { provider: "Google Safe Browsing", matched: false, definitive: true, confidence: result.confidence, evidence: result.evidence, pulse_count: 0, pulses: [] };
-      }
-      return null;
+      if ((result.verdict !== "confirmed" && result.verdict !== "not_found") || !result.evidence.length) return null;
+      const matchedSources = new Set(matches.flatMap(match =>
+        match && typeof match === "object" && (match as Record<string, unknown>).source === "cert-polska"
+          ? ["CERT Polska"]
+          : match && typeof match === "object" && (match as Record<string, unknown>).source === "google-safe-browsing"
+            ? ["Google Safe Browsing"]
+            : []
+      ));
+      const checkedSources: ThreatFeedOutcome["provider"][] = [];
+      if (typeof answer.provider === "string" && answer.provider.includes("cert-polska")) checkedSources.push("CERT Polska");
+      if (typeof answer.provider === "string" && answer.provider.includes("google-safe-browsing")) checkedSources.push("Google Safe Browsing");
+      return checkedSources.map(provider => {
+        const providerKey = provider === "CERT Polska" ? "cert-polska:" : "google-safe-browsing:";
+        return {
+          provider,
+          matched: matchedSources.has(provider),
+          definitive: matchedSources.has(provider),
+          confidence: matchedSources.has(provider) ? result.confidence : 0.6,
+          evidence: result.evidence.filter(item => item.source_id.startsWith(providerKey)),
+          pulse_count: 0,
+          pulses: []
+        };
+      }).filter(outcome => outcome.evidence.length > 0);
     })());
   }
 
@@ -276,12 +314,39 @@ export async function threatIntelligenceIndicator(
     })());
   }
 
+  if (hasAbuseIpDbProvider) {
+    jobs.push((async () => {
+      const result = await checkThreatIpReputation(indicator, {
+        ...options.abuseIpDb,
+        timeoutMs: options.abuseIpDb?.timeoutMs ?? 4_000
+      });
+      const answer = record(result.answer);
+      const score = answer.abuse_confidence_score;
+      const reports = answer.total_reports;
+      if (result.verdict === "insufficient_evidence" || result.verdict === "rejected" ||
+          typeof score !== "number" || !Number.isFinite(score) || typeof reports !== "number" || !Number.isFinite(reports) ||
+          result.evidence.length === 0) return null;
+      const reported = score > 0 || reports > 0;
+      return {
+        provider: "AbuseIPDB",
+        matched: reported,
+        definitive: reported,
+        confidence: reported ? 0.9 : 0.6,
+        evidence: result.evidence,
+        pulse_count: 0,
+        pulses: []
+      };
+    })());
+  }
+
   if (jobs.length === 0) {
     throw new IntentProviderUnavailableError("No threat-intelligence provider is configured for this indicator type.");
   }
 
   const settled = await Promise.allSettled(jobs);
-  const outcomes = settled.flatMap(item => item.status === "fulfilled" && item.value ? [item.value] : []);
+  const outcomes = settled.flatMap(item => item.status === "fulfilled" && item.value
+    ? Array.isArray(item.value) ? item.value : [item.value]
+    : []);
   const failedProviderCount = settled.length - outcomes.length;
   if (outcomes.length === 0) {
     throw new IntentProviderUnavailableError("No configured threat-intelligence provider returned a usable result.");
