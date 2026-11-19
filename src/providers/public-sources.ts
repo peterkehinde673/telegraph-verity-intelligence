@@ -114,11 +114,11 @@ function rssText(value: string | undefined): string | null {
   return clean(xmlEntities(textOnly))?.slice(0, 2000) ?? null;
 }
 
-export async function googleNewsRss(topic: string) {
+export async function googleNewsRss(topic: string, fetchImpl: typeof fetch = fetch) {
   const url = new URL(GOOGLE_NEWS_RSS);
   url.searchParams.set("q", topic);
 
-  const response = await fetch(url, {
+  const response = await fetchImpl(url, {
     headers: { accept: "application/rss+xml, application/xml", "user-agent": "Telegraph-Verity-Intelligence/0.1" },
     signal: AbortSignal.timeout(10_000)
   });
@@ -142,4 +142,64 @@ export async function googleNewsRss(topic: string) {
       source_type: "news-rss"
     };
   }).filter((item) => item.url);
+}
+
+/** Fallback news search when Google News RSS is empty or unavailable. */
+export async function gdeltNewsSearch(topic: string, fetchImpl: typeof fetch = fetch) {
+  const url = new URL("https://api.gdeltproject.org/api/v2/doc/doc");
+  url.searchParams.set("query", topic);
+  url.searchParams.set("mode", "artlist");
+  url.searchParams.set("format", "json");
+  url.searchParams.set("maxrecords", "10");
+  url.searchParams.set("sort", "HybridRel");
+  url.searchParams.set("timespan", "7d");
+
+  const response = await fetchImpl(url, {
+    headers: { accept: "application/json", "user-agent": "Telegraph-Verity-Intelligence/0.1" },
+    signal: AbortSignal.timeout(4_500)
+  });
+  if (!response.ok) throw new Error(`GDELT news provider returned HTTP ${response.status}.`);
+  const payload: unknown = await response.json();
+  const articles = payload && typeof payload === "object" && !Array.isArray(payload) && Array.isArray((payload as Record<string, unknown>).articles)
+    ? (payload as { articles: unknown[] }).articles
+    : [];
+
+  return articles.flatMap((candidate) => {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return [];
+    const item = candidate as Record<string, unknown>;
+    const title = clean(item.title);
+    const articleUrl = typeof item.url === "string" ? item.url.trim() : "";
+    let parsedUrl: URL;
+    try { parsedUrl = new URL(articleUrl); } catch { return []; }
+    if (!title || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username || parsedUrl.password) return [];
+    const rawDate = typeof item.seendate === "string" ? item.seendate : "";
+    const normalizedDate = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(rawDate);
+    const publishedAt = normalizedDate
+      ? `${normalizedDate[1]}-${normalizedDate[2]}-${normalizedDate[3]}T${normalizedDate[4]}:${normalizedDate[5]}:${normalizedDate[6]}Z`
+      : rssDate(rawDate);
+    const domain = typeof item.domain === "string" && item.domain.trim() ? item.domain.trim() : parsedUrl.hostname;
+    return [{
+      title,
+      url: parsedUrl.toString(),
+      excerpt: null,
+      source_id: `gdelt:${parsedUrl.toString()}`,
+      published_at: publishedAt,
+      source_type: `gdelt-news:${domain}`
+    }];
+  }).slice(0, 10);
+}
+
+export async function googleNewsWithGdeltFallback(topic: string, fetchImpl: typeof fetch = fetch) {
+  let googleError: unknown;
+  try {
+    const results = await googleNewsRss(topic, fetchImpl);
+    if (results.length > 0) return results;
+  } catch (error) {
+    googleError = error;
+  }
+
+  const fallback = await gdeltNewsSearch(topic, fetchImpl);
+  if (fallback.length > 0) return fallback;
+  if (googleError) throw googleError;
+  return [];
 }

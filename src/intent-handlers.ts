@@ -37,7 +37,7 @@ import { verifyCanonicalRegression, verifyRegression, type RegressionVerifyOptio
 import { verifyCodePatch } from "./intents/code-patch-verify.js";
 import { triageVulnerabilities } from "./intents/vulnerability-triage.js";
 import { cveLookupCvss, sentimentAnalysisGeneral, threatIntelligenceIndicator, vulnerabilityTriageGeneral, type ThreatIndicatorOptions } from "./intents/canonical-compatibility.js";
-import { wikipediaSearch, crossrefSearch, googleNewsRss } from "./providers/public-sources.js";
+import { wikipediaSearch, crossrefSearch, googleNewsWithGdeltFallback } from "./providers/public-sources.js";
 import { malwareBazaarLookup } from "./providers/malware-bazaar.js";
 import { googleFactCheck } from "./providers/google-fact-check.js";
 import { readUrl } from "./providers/jina-reader.js";
@@ -251,8 +251,8 @@ export function createIntentHandlers(
       }
       return result;
     }),
-    NEWS_HEADLINES: handler((input) => newsHeadlines(stringInput(input, "topic"), providers.NEWS_HEADLINES ?? { fetchImpl: googleNewsRss })),
-    NEWS_SEARCH: handler((input) => newsSearch(stringInput(input, "query"), providers.NEWS_SEARCH ?? { searchImpl: googleNewsRss })),
+    NEWS_HEADLINES: handler((input) => newsHeadlines(stringInput(input, "topic"), providers.NEWS_HEADLINES ?? { fetchImpl: googleNewsWithGdeltFallback })),
+    NEWS_SEARCH: handler((input) => newsSearch(stringInput(input, "query"), providers.NEWS_SEARCH ?? { searchImpl: googleNewsWithGdeltFallback })),
     WEB_SEARCH: handler((input) => webSearch(
       stringInput(input, "query"),
       providers.WEB_SEARCH ?? defaultWebSearchOptions()

@@ -117,9 +117,9 @@ function adaptCanonicalResponse(
     const issueCategories = [...new Set(issues.flatMap((finding) => typeof finding.rule_id === "string" ? [finding.rule_id] : []))];
     const severityRank = (finding: Record<string, unknown>) => ({ critical: 4, high: 3, medium: 2, low: 1 }[String(finding.severity).toLowerCase()] ?? 0);
     const strongest = issues.reduce((max, item) => Math.max(max, severityRank(item)), 0);
-    const verdict = strongest >= 3 ? "Insecure" : "Needs changes";
+    const verdict = strongest >= 3 ? "Insecure" : issues.length > 0 ? "Needs changes" : "Secure";
     const summary = issues.length === 0
-      ? "No configured static security heuristic matched. This limited source-text scan cannot certify the target as secure; use a complete code, dependency, and runtime review."
+      ? "No configured static security heuristic matched. This limited source-text scan is not a full security audit and cannot certify the target as secure; use a complete code, dependency, and runtime review."
       : `The static heuristic scan found ${issues.length} potential issue(s). Findings need manual validation; no dependency or remote-target scan was performed.`;
     return {
       ...response,

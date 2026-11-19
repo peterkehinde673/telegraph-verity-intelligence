@@ -791,6 +791,15 @@ test("canonical security review limits target input to source text and labels he
   assert.match(result.summary, /no dependency or remote-target scan/i);
   assert.deepEqual(validateVerityResponse(result, "SECURITY_REVIEW_GENERAL"), []);
 
+  const noMatches = await router.dispatch({
+    intent: "SECURITY_REVIEW_GENERAL",
+    input: { target: "const value = 1;" }
+  });
+  assert.equal(noMatches.answer.verdict, "Secure");
+  assert.equal(noMatches.answer.vulnerability_count, 0);
+  assert.match(noMatches.answer.summary, /cannot certify the target as secure/i);
+  assert.deepEqual(validateVerityResponse(noMatches, "SECURITY_REVIEW_GENERAL"), []);
+
   await assert.rejects(
     router.dispatch({ intent: "SECURITY_REVIEW_GENERAL", input: { target: "https://example.org/repo" } }),
     /Provide source code or configuration/
