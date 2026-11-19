@@ -80,11 +80,10 @@ function latestChecks(payload: Record<string, unknown>): GitHubCheck[] {
 export async function verifyCanonicalRegression(input: unknown, options: Pick<RegressionVerifyOptions, "fetchImpl" | "now"> = {}): Promise<VerityResponse<CanonicalRegressionAnswer>> {
   const value = obj(input);
   const change = typeof value.change === "string" ? value.change.trim() : "";
+  if (!change) throw new IntentRequestRejectedError("Provide a repository and change reference to check.");
   if (Buffer.byteLength(change, "utf8") > 256) {
     throw new IntentRequestRejectedError("The change reference must be 256 UTF-8 bytes or fewer.");
   }
-  const ref = parseGitHubChange(change);
-  if (!ref) throw new IntentRequestRejectedError("Provide a GitHub commit URL, pull-request URL, Actions run URL, or owner/repository@commit-SHA reference.");
 
   const retrievedAt = options.now?.() ?? new Date().toISOString();
   const fetcher = options.fetchImpl ?? fetch;
@@ -112,6 +111,17 @@ export async function verifyCanonicalRegression(input: unknown, options: Pick<Re
       retrieved_at: retrievedAt
     };
   };
+
+  const ref = parseGitHubChange(change);
+  if (!ref) {
+    return respond(
+      "inconclusive",
+      "The supplied change description did not identify a GitHub commit, pull request, Actions run, or owner/repository@commit-SHA reference, so no CI evidence could be checked.",
+      [],
+      [],
+      "regression_reference_unsupported"
+    );
+  }
 
   try {
     const baseUrl = `https://api.github.com/repos/${ref.repository}`;

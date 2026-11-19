@@ -471,6 +471,15 @@ test("SLA abstains without uptime evidence and regression compares injected GitH
   assert.equal(regression.answer.verdict, "fail");
   assert.deepEqual(regression.answer.failing_tests, ["CI: tests"]);
   assert.deepEqual(validateVerityResponse(regression, "REGRESSION_VERIFY_GENERAL"), []);
+
+  const unsupportedReference = await router.dispatch({
+    intent: "REGRESSION_VERIFY_GENERAL",
+    input: { change: "The latest update made login slower. Did it introduce a regression?" }
+  });
+  assert.equal(unsupportedReference.answer.verdict, "inconclusive");
+  assert.equal(unsupportedReference.answer.regression_found, false);
+  assert.equal(unsupportedReference.uncertainty[0]?.code, "regression_reference_unsupported");
+  assert.deepEqual(validateVerityResponse(unsupportedReference, "REGRESSION_VERIFY_GENERAL"), []);
 });
 
 test("canonical URL reputation reports Unknown for non-matches and counts one queried provider", async () => {
