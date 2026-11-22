@@ -12,12 +12,158 @@ export interface SecurityReviewFinding {
 export interface SecurityReviewAnswer {
   findings: SecurityReviewFinding[];
   lines_reviewed: number;
-  scope: "static-security-heuristics";
-  dependency_scan_performed: false;
+  scope: "static-security-heuristics" | "package-version-lookup" | "combined";
+  dependency_scan_performed: boolean;
+  package_lookup?: {
+    status: "matched" | "no_matches" | "unavailable";
+    package?: { name: string; version: string; ecosystem: "npm" | "PyPI" };
+    advisory_ids: string[];
+    advisory_count: number;
+    highest_severity: "critical" | "high" | "medium" | "low" | "unknown";
+    source: "OSV";
+    retrieved_at: string;
+  };
 }
 
 export interface SecurityReviewOptions {
   now?: () => string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}
+
+interface PackageVersionTarget {
+  name: string;
+  version: string;
+  ecosystem: "npm" | "PyPI";
+}
+
+interface OsvVulnerability {
+  id?: unknown;
+  database_specific?: unknown;
+  severity?: unknown;
+}
+
+const OSV_QUERY_URL = "https://api.osv.dev/v1/query";
+const PACKAGE_VERSION_PATTERN = "v?\\d+(?:\\.\\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?";
+const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 } as const;
+
+function parsePackageVersionTarget(target: string): PackageVersionTarget | null {
+  const purl = target.match(/\bpkg:(npm|pypi)\/((?:%40|@)[^/]+\/)?([^@/\s?#]+)@([^\s?#]+)/i);
+  if (purl) {
+    const rawEcosystem = purl[1];
+    const name = purl[3];
+    const version = purl[4];
+    if (!rawEcosystem || !name || !version) return null;
+    const ecosystem = rawEcosystem.toLowerCase() === "npm" ? "npm" : "PyPI";
+    const scope = (purl[2] ?? "").replace(/^%40/i, "@");
+    return { name: `${scope}${name}`, version, ecosystem };
+  }
+
+  const ecosystemMatches = [...target.matchAll(/\b(npm|node(?:\.js)?|pypi|pip|python)\b/gi)]
+    .map(match => /^(?:npm|node)/i.test(match[1] ?? "") ? "npm" : "PyPI");
+  const ecosystems = [...new Set(ecosystemMatches)];
+  if (ecosystems.length !== 1) return null;
+  const ecosystem = ecosystems[0];
+  if (!ecosystem) return null;
+
+  const pairPattern = new RegExp(
+    `(?:^|[^A-Za-z0-9_.-])(?<name>@[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+)(?:@|\\s+(?:version\\s*)?)(?<version>${PACKAGE_VERSION_PATTERN})(?=$|[^A-Za-z0-9.+-])`,
+    "gi"
+  );
+  const pairs = [...target.matchAll(pairPattern)]
+    .map(match => ({ name: match.groups?.name ?? "", version: match.groups?.version ?? "" }))
+    .filter(({ name }) => !/^(?:package|dependency|version|npm|pypi|python|pip)$/i.test(name));
+  const unique = [...new Map(pairs.map(pair => [`${pair.name.toLowerCase()}@${pair.version}`, pair])).values()];
+  if (unique.length !== 1) return null;
+  const exactPair = unique[0];
+  if (!exactPair) return null;
+
+  return { ...exactPair, ecosystem };
+}
+
+function osvSeverity(vulnerability: OsvVulnerability): "critical" | "high" | "medium" | "low" | "unknown" {
+  const databaseSpecific = vulnerability.database_specific && typeof vulnerability.database_specific === "object"
+    ? vulnerability.database_specific as Record<string, unknown>
+    : {};
+  const labels: unknown[] = [databaseSpecific.severity];
+  if (Array.isArray(vulnerability.severity)) {
+    for (const item of vulnerability.severity) {
+      if (item && typeof item === "object") labels.push((item as Record<string, unknown>).score);
+    }
+  }
+  for (const label of labels) {
+    if (typeof label !== "string") continue;
+    const normalized = label.trim().toLowerCase();
+    if (/\bcritical\b/.test(normalized)) return "critical";
+    if (/\bhigh\b/.test(normalized)) return "high";
+    if (/\b(?:moderate|medium)\b/.test(normalized)) return "medium";
+    if (/\blow\b/.test(normalized)) return "low";
+    const numeric = normalized.match(/^(10(?:\.0)?|[0-9](?:\.[0-9])?)$/);
+    if (numeric) {
+      const score = Number(numeric[1]);
+      if (score >= 9) return "critical";
+      if (score >= 7) return "high";
+      if (score >= 4) return "medium";
+      if (score > 0) return "low";
+    }
+  }
+  return "unknown";
+}
+
+async function queryOsvPackage(
+  target: PackageVersionTarget,
+  options: SecurityReviewOptions,
+  retrievedAt: string
+): Promise<NonNullable<SecurityReviewAnswer["package_lookup"]>> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 4_000);
+  try {
+    const response = await (options.fetch ?? fetch)(OSV_QUERY_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ package: { name: target.name, ecosystem: target.ecosystem }, version: target.version }),
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error(`OSV returned HTTP ${response.status}`);
+    const payload: unknown = await response.json();
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("OSV returned an invalid response");
+    const rawVulnerabilities = (payload as Record<string, unknown>).vulns;
+    if (rawVulnerabilities !== undefined && !Array.isArray(rawVulnerabilities)) throw new Error("OSV returned invalid vulnerability data");
+    const vulnerabilities = (rawVulnerabilities ?? []) as OsvVulnerability[];
+    if (vulnerabilities.some(vulnerability => !vulnerability || typeof vulnerability !== "object" || typeof vulnerability.id !== "string" || !vulnerability.id.trim())) {
+      throw new Error("OSV returned a vulnerability without an identifier");
+    }
+    const ranked = vulnerabilities.map(vulnerability => ({
+      id: (vulnerability.id as string).trim(),
+      severity: osvSeverity(vulnerability)
+    })).sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || a.id.localeCompare(b.id));
+    const advisoryIds = [...new Set(ranked.map(item => item.id))];
+    const highestSeverity = ranked.reduce<"critical" | "high" | "medium" | "low" | "unknown">(
+      (highest, item) => SEVERITY_RANK[item.severity] > SEVERITY_RANK[highest] ? item.severity : highest,
+      "unknown"
+    );
+    return {
+      status: advisoryIds.length ? "matched" : "no_matches",
+      package: target,
+      advisory_ids: advisoryIds.slice(0, 50),
+      advisory_count: advisoryIds.length,
+      highest_severity: highestSeverity,
+      source: "OSV",
+      retrieved_at: retrievedAt
+    };
+  } catch {
+    return {
+      status: "unavailable",
+      package: target,
+      advisory_ids: [],
+      advisory_count: 0,
+      highest_severity: "unknown",
+      source: "OSV",
+      retrieved_at: retrievedAt
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 const RULES: Array<{
@@ -104,6 +250,8 @@ export async function reviewSecurity(
     typeof value.config === "string" ? value.config : "",
     typeof value.dependencies === "string" ? value.dependencies : ""
   ].filter(Boolean).join("\n");
+  const target = typeof value.target === "string" ? value.target.trim() : "";
+  const packageTarget = target ? parsePackageVersionTarget(target) : null;
   const retrievedAt = options.now?.() ?? new Date().toISOString();
   const lines = source.trim() ? source.split(/\r?\n/) : [];
   const emptyAnswer: SecurityReviewAnswer = {
@@ -113,14 +261,14 @@ export async function reviewSecurity(
     dependency_scan_performed: false
   };
 
-  if (!source.trim()) {
+  if (!source.trim() && !packageTarget) {
     return {
       intent: "SECURITY_REVIEW",
       verdict: "rejected",
       confidence: 1,
       answer: emptyAnswer,
       evidence: [],
-      uncertainty: [{ code: "security_input_missing", message: "Provide source code or configuration using code, source_code, configuration, or config." }],
+      uncertainty: [{ code: "security_input_missing", message: "Provide source code or configuration, or an exact package name, ecosystem, and version to review." }],
       retrieved_at: retrievedAt
     };
   }
@@ -148,28 +296,55 @@ export async function reviewSecurity(
     }
   });
 
+  const packageLookup = packageTarget ? await queryOsvPackage(packageTarget, options, retrievedAt) : undefined;
+  const lookupUncertain = packageLookup?.status === "unavailable";
+  const dependencyVulnerabilitiesFound = (packageLookup?.advisory_count ?? 0) > 0;
+  if (packageLookup?.status === "matched") {
+    for (const advisoryId of packageLookup.advisory_ids) {
+      evidence.push(normalizeEvidence({
+        source_id: `osv:${advisoryId}`,
+        source_type: "vulnerability-database",
+        title: `OSV advisory ${advisoryId}`,
+        url: `https://osv.dev/vulnerability/${encodeURIComponent(advisoryId)}`,
+        retrieved_at: retrievedAt
+      }));
+    }
+  }
   const criticalOrHigh = findings.some(item => item.severity === "critical" || item.severity === "high");
   const medium = findings.some(item => item.severity === "medium");
   return {
     intent: "SECURITY_REVIEW",
-    verdict: criticalOrHigh ? "likely" : findings.length ? "uncertain" : "uncertain",
-    confidence: findings.length ? Math.min(0.92, 0.65 + findings.length * 0.04) : 0.55,
+    verdict: criticalOrHigh || packageLookup?.highest_severity === "critical" || packageLookup?.highest_severity === "high"
+      ? "likely"
+      : "uncertain",
+    confidence: lookupUncertain ? 0 : findings.length || dependencyVulnerabilitiesFound
+      ? Math.min(0.92, 0.65 + (findings.length + (packageLookup?.advisory_count ?? 0)) * 0.04)
+      : 0.55,
     answer: {
       findings,
       lines_reviewed: lines.length,
-      scope: "static-security-heuristics",
-      dependency_scan_performed: false
+      scope: packageLookup ? (source.trim() ? "combined" : "package-version-lookup") : "static-security-heuristics",
+      dependency_scan_performed: packageLookup?.status === "matched" || packageLookup?.status === "no_matches",
+      ...(packageLookup ? { package_lookup: packageLookup } : {})
     },
     evidence,
     uncertainty: [
-      {
+      ...(source.trim() ? [{
         code: "static_security_review_only",
         message: "This is a bounded static heuristic scan, not a full security audit. Findings require manual validation, and no findings do not prove the system is secure."
-      },
-      {
+      }] : []),
+      ...(source.trim() && !packageLookup ? [{
         code: "dependency_scan_not_performed",
-        message: "Dependency vulnerability feeds were not queried by this handler. Use CVE_LOOKUP for known CVE identifiers and a dedicated dependency scanner for package manifests."
-      },
+        message: "Dependency vulnerability feeds were not queried because the request did not identify an exact package and version."
+      }] : []),
+      ...(packageLookup?.status === "no_matches" ? [{
+        code: "osv_no_matching_advisories",
+        message: "OSV returned no known vulnerability records for this exact package version. This is limited to OSV data and does not prove the package or application is secure."
+      }] : []),
+      ...(lookupUncertain ? [{
+        code: "dependency_lookup_unavailable",
+        message: "The OSV lookup did not complete. No clean result was inferred."
+      }] : []),
       ...(medium ? [{
         code: "manual_context_review",
         message: "Review medium-severity findings in context to distinguish genuine risks from false positives."

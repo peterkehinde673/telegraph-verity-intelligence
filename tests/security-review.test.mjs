@@ -27,3 +27,37 @@ test("SECURITY_REVIEW rejects missing source and labels its scope", async () => 
   assert.equal(clean.answer.dependency_scan_performed, false);
   assert.ok(clean.uncertainty.some(item => item.code === "dependency_scan_not_performed"));
 });
+
+test("SECURITY_REVIEW looks up exact PyPI package versions in OSV and returns advisory evidence", async () => {
+  let requestBody;
+  const result = await reviewSecurity({ target: "pkg:pypi/jinja2@3.1.5" }, {
+    now: () => "2026-11-22T00:00:00.000Z",
+    fetch: async (url, init) => {
+      assert.equal(url, "https://api.osv.dev/v1/query");
+      requestBody = JSON.parse(init.body);
+      return new Response(JSON.stringify({ vulns: [{ id: "GHSA-example-1234", database_specific: { severity: "HIGH" } }] }), { status: 200 });
+    }
+  });
+
+  assert.deepEqual(requestBody, { package: { name: "jinja2", ecosystem: "PyPI" }, version: "3.1.5" });
+  assert.equal(result.answer.package_lookup.status, "matched");
+  assert.deepEqual(result.answer.package_lookup.advisory_ids, ["GHSA-example-1234"]);
+  assert.equal(result.answer.dependency_scan_performed, true);
+  assert.equal(result.evidence[0].url, "https://osv.dev/vulnerability/GHSA-example-1234");
+});
+
+test("SECURITY_REVIEW records OSV no-match and provider failure as distinct outcomes", async () => {
+  const noMatch = await reviewSecurity({ target: "minimist 1.2.5 from npm" }, {
+    fetch: async () => new Response(JSON.stringify({}), { status: 200 })
+  });
+  const unavailable = await reviewSecurity({ target: "minimist 1.2.5 from npm" }, {
+    fetch: async () => { throw new Error("network unavailable"); }
+  });
+
+  assert.equal(noMatch.answer.package_lookup.status, "no_matches");
+  assert.ok(noMatch.uncertainty.some(item => item.code === "osv_no_matching_advisories"));
+  assert.equal(unavailable.answer.package_lookup.status, "unavailable");
+  assert.equal(unavailable.verdict, "uncertain");
+  assert.equal(unavailable.confidence, 0);
+  assert.ok(unavailable.uncertainty.some(item => item.code === "dependency_lookup_unavailable"));
+});

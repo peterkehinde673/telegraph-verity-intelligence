@@ -114,24 +114,68 @@ function adaptCanonicalResponse(
       throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "Provide source code or configuration text to review.");
     }
     const issues = rows(answer.findings);
-    const issueCategories = [...new Set(issues.flatMap((finding) => typeof finding.rule_id === "string" ? [finding.rule_id] : []))];
+    const packageLookup = asRecord(answer.package_lookup);
+    const packageInfo = asRecord(packageLookup?.package);
+    const advisoryIds = Array.isArray(packageLookup?.advisory_ids)
+      ? packageLookup.advisory_ids.filter((item): item is string => typeof item === "string")
+      : [];
+    const issueCategories = [...new Set([
+      ...issues.flatMap((finding) => typeof finding.rule_id === "string" ? [finding.rule_id] : []),
+      ...advisoryIds
+    ])];
     const severityRank = (finding: Record<string, unknown>) => ({ critical: 4, high: 3, medium: 2, low: 1 }[String(finding.severity).toLowerCase()] ?? 0);
     const strongest = issues.reduce((max, item) => Math.max(max, severityRank(item)), 0);
-    const verdict = strongest >= 3 ? "Insecure" : "Needs changes";
-    const summary = issues.length === 0
-      ? "No configured static security heuristic matched. This limited source-text scan cannot certify the target as secure; use a complete code, dependency, and runtime review."
-      : `The static heuristic scan found ${issues.length} potential issue(s). Findings need manual validation; no dependency or remote-target scan was performed.`;
+    const packageStatus = packageLookup?.status;
+    const advisoryCount = typeof packageLookup?.advisory_count === "number" && Number.isFinite(packageLookup.advisory_count)
+      ? Math.max(0, Math.trunc(packageLookup.advisory_count))
+      : advisoryIds.length;
+    const packageName = typeof packageInfo?.name === "string" ? packageInfo.name : "package";
+    const packageVersion = typeof packageInfo?.version === "string" ? packageInfo.version : "unknown version";
+    const packageEcosystem = typeof packageInfo?.ecosystem === "string" ? packageInfo.ecosystem : "unknown ecosystem";
+    const packageTarget = `${packageEcosystem} ${packageName}@${packageVersion}`;
+    const packageSeverity = String(packageLookup?.highest_severity ?? "unknown").toLowerCase();
+    const packageHigh = packageSeverity === "critical" || packageSeverity === "high";
+    const totalIssues = issues.length + advisoryCount;
+    const verdict = packageStatus === "unavailable"
+      ? "Needs changes"
+      : strongest >= 3 || packageHigh
+        ? "Insecure"
+        : packageStatus === "no_matches" && issues.length === 0
+          ? "Secure"
+          : "Needs changes";
+    let summary: string;
+    if (packageStatus === "matched") {
+      const displayedIds = advisoryIds.slice(0, 12);
+      const ids = displayedIds.join(", ");
+      const additionalListedIds = Math.max(0, advisoryIds.length - displayedIds.length);
+      const omittedRecords = Math.max(0, advisoryCount - advisoryIds.length);
+      const overflow = additionalListedIds || omittedRecords
+        ? `; ${additionalListedIds} more identifier(s) are in issues${omittedRecords ? ` and ${omittedRecords} record(s) were omitted from the response limit` : ""}`
+        : "";
+      summary = `OSV returned ${advisoryCount} known advisory record(s) for ${packageTarget}${ids ? `: ${ids}${overflow}` : ""}. This is a package-version lookup only; it does not assess application code or runtime configuration.`;
+    } else if (packageStatus === "no_matches") {
+      summary = `OSV returned no known advisory records for ${packageTarget} at ${String(packageLookup?.retrieved_at ?? "the lookup time")}. This is limited to OSV data and does not prove the package or application is secure.`;
+    } else if (packageStatus === "unavailable") {
+      summary = `The OSV lookup for ${packageTarget} could not be completed. No clean result was inferred and the vulnerability count is not a confirmed zero.`;
+    } else {
+      summary = issues.length === 0
+        ? "No configured static security heuristic matched. This limited source-text scan cannot certify the target as secure; use a complete code, dependency, and runtime review."
+        : `The static heuristic scan found ${issues.length} potential issue(s). Findings need manual validation; no dependency or remote-target scan was performed.`;
+    }
+    if (packageStatus && issues.length > 0) {
+      summary += ` Static source heuristics also flagged ${issues.length} potential issue(s).`;
+    }
     return {
       ...response,
       answer: {
         verdict,
-        vulnerability_count: issues.length,
+        vulnerability_count: totalIssues,
         issues: issueCategories,
         summary
       },
       details: answer,
       canonical_verdict: verdict,
-      vulnerability_count: issues.length,
+      vulnerability_count: totalIssues,
       issues: issueCategories,
       summary
     };
@@ -510,11 +554,14 @@ function adaptCanonicalResponse(
             : "inconclusive";
     const commit = typeof answer.commit_sha === "string" ? answer.commit_sha : "";
     const repository = typeof answer.repository === "string" ? answer.repository : "";
-    const pipeline = response.evidence.find((item) => item.url)?.url ?? `https://github.com/${repository}/actions`;
+    const pipeline = response.evidence.find((item) => item.url)?.url ?? (repository ? `https://github.com/${repository}/actions` : "");
     const evidenceUnavailable = localConclusion === "no_checks" || !checks.length ||
       ((localConclusion === "inconclusive" && !inconclusiveCheck) || conclusion === "inconclusive");
     if (evidenceUnavailable) {
-      const canonicalAnswer = { conclusion: "inconclusive", passed: false, commit, pipeline };
+      // The live canonical schema has no "inconclusive" enum value. Use its
+      // neutral outcome for unavailable evidence and preserve the reason in
+      // the response uncertainty/details fields.
+      const canonicalAnswer = { conclusion: "neutral", passed: false, commit, pipeline };
       return { ...response, answer: canonicalAnswer, details: answer, ...canonicalAnswer };
     }
     const passed = conclusion === "success";

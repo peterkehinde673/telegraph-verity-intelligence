@@ -5,6 +5,8 @@ import { createIntentHandlers } from "../dist/intent-handlers.js";
 import { VERITY_INTENTS } from "../dist/intents/catalogue.js";
 import { TELEGRAPH_CANONICAL_NAME } from "../dist/intents/canonical-name.js";
 import { validateVerityResponse } from "../dist/contracts/verity-response.js";
+import { reviewSecurity } from "../dist/intents/security-review.js";
+import { verifyCodePatch } from "../dist/intents/code-patch-verify.js";
 
 test("HTTP request contract accepts an intent plus opaque input payload", () => {
   const request = requestToIntentRequest({
@@ -622,7 +624,7 @@ test("CODE_PATCH_VERIFY_GENERAL preserves a completed neutral check without mark
   assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
 });
 
-test("CODE_PATCH_VERIFY_GENERAL returns an inconclusive schema-valid answer when GitHub has no checks", async () => {
+test("CODE_PATCH_VERIFY_GENERAL maps missing CI evidence to an allowed neutral conclusion", async () => {
   const router = createIntentRouter({ CODE_PATCH_VERIFY: async input => ({
     intent: "CODE_PATCH_VERIFY",
     verdict: "insufficient_evidence",
@@ -649,12 +651,64 @@ test("CODE_PATCH_VERIFY_GENERAL returns an inconclusive schema-valid answer when
 
   assert.equal(result.verdict, "insufficient_evidence");
   assert.deepEqual(result.answer, {
-    conclusion: "inconclusive",
+    conclusion: "neutral",
     passed: false,
     commit: "abcdef0123456789",
     pipeline: "https://github.com/owner/project/actions"
   });
   assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
+});
+
+test("CODE_PATCH_VERIFY_GENERAL accepts pull request and GitHub Actions run references", async () => {
+  const observed = [];
+  const router = createIntentRouter({ CODE_PATCH_VERIFY: async input => {
+    observed.push(input);
+    return {
+      intent: "CODE_PATCH_VERIFY", verdict: "insufficient_evidence", confidence: 0,
+      answer: { repository: input.repository, commit_sha: "", conclusion: "no_checks", checks: [] },
+      evidence: [], uncertainty: [{ code: "no_check_runs", message: "No final CI evidence was available." }],
+      retrieved_at: "2026-11-22T00:00:00.000Z"
+    };
+  } });
+
+  await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "https://github.com/owner/project/pull/17" } });
+  await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "Review run https://github.com/owner/project/actions/runs/123/attempts/2" } });
+
+  assert.deepEqual(observed[0], { repository: "owner/project", pull_number: "17", patch_reference: "https://github.com/owner/project/pull/17" });
+  assert.deepEqual(observed[1], { repository: "owner/project", run_id: "123", attempt_number: "2", patch_reference: "Review run https://github.com/owner/project/actions/runs/123/attempts/2" });
+});
+
+test("CODE_PATCH_VERIFY_GENERAL returns a schema-valid neutral result for unsupported patch text", async () => {
+  const router = createIntentRouter({ CODE_PATCH_VERIFY: input => verifyCodePatch(input, {
+    fetchImpl: async () => { throw new Error("GitHub should not be called for an unsupported reference"); }
+  }) });
+  const result = await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "A source diff with no repository, pull request, or CI run reference." } });
+
+  assert.equal(result.answer.conclusion, "neutral");
+  assert.equal(result.answer.passed, false);
+  assert.equal(result.answer.pipeline, "");
+  assert.ok(result.uncertainty.some(item => item.code === "unsupported_patch_reference"));
+  assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
+});
+
+test("SECURITY_REVIEW_GENERAL serves exact package lookups and keeps OSV outages inconclusive", async () => {
+  const noMatchRouter = createIntentRouter({ SECURITY_REVIEW: input => reviewSecurity(input, {
+    fetch: async () => new Response(JSON.stringify({}), { status: 200 })
+  }) });
+  const noMatch = await noMatchRouter.dispatch({ intent: "SECURITY_REVIEW_GENERAL", input: { target: "pkg:pypi/jinja2@3.1.5" } });
+  assert.equal(noMatch.answer.verdict, "Secure");
+  assert.equal(noMatch.answer.vulnerability_count, 0);
+  assert.match(noMatch.answer.summary, /does not prove/i);
+  assert.deepEqual(validateVerityResponse(noMatch, "SECURITY_REVIEW_GENERAL"), []);
+
+  const unavailableRouter = createIntentRouter({ SECURITY_REVIEW: input => reviewSecurity(input, {
+    fetch: async () => { throw new Error("OSV unavailable"); }
+  }) });
+  const unavailable = await unavailableRouter.dispatch({ intent: "SECURITY_REVIEW_GENERAL", input: { target: "minimist 1.2.5 from npm" } });
+  assert.equal(unavailable.answer.verdict, "Needs changes");
+  assert.equal(unavailable.answer.vulnerability_count, 0);
+  assert.match(unavailable.answer.summary, /not a confirmed zero/i);
+  assert.deepEqual(validateVerityResponse(unavailable, "SECURITY_REVIEW_GENERAL"), []);
 });
 
 test("canonical academic search maps titles, identifiable DOIs, returned count, and stable brief", async () => {
