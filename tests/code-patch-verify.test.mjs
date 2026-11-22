@@ -45,3 +45,52 @@ test("CODE_PATCH_VERIFY does not treat neutral or skipped checks as successful t
     assert.match(result.uncertainty[0].message, /neutral or skipped/);
   }
 });
+
+test("CODE_PATCH_VERIFY resolves a pull request to its head commit before reading checks", async () => {
+  const urls = [];
+  const result = await verifyCodePatch({ repository: "owner/project", pull_number: "17" }, {
+    fetchImpl: async url => {
+      urls.push(String(url));
+      if (String(url).endsWith("/pulls/17")) {
+        return new Response(JSON.stringify({ head: { sha: "abcdef0123456789" } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ check_runs: [
+        { name: "tests", status: "completed", conclusion: "success", html_url: "https://github.com/owner/project/actions/runs/20" }
+      ] }), { status: 200 });
+    }
+  });
+
+  assert.match(urls[0], /\/pulls\/17$/);
+  assert.match(urls[1], /\/commits\/abcdef0123456789\/check-runs/);
+  assert.equal(result.answer.conclusion, "success");
+});
+
+test("CODE_PATCH_VERIFY reads a specified GitHub Actions run attempt", async () => {
+  let observedUrl;
+  const result = await verifyCodePatch({ repository: "owner/project", run_id: "123", attempt_number: "2" }, {
+    fetchImpl: async url => {
+      observedUrl = String(url);
+      return new Response(JSON.stringify({
+        name: "CI",
+        status: "completed",
+        conclusion: "failure",
+        head_sha: "abcdef0123456789",
+        html_url: "https://github.com/owner/project/actions/runs/123/attempts/2"
+      }), { status: 200 });
+    }
+  });
+
+  assert.match(observedUrl, /\/actions\/runs\/123\/attempts\/2$/);
+  assert.equal(result.answer.commit_sha, "abcdef0123456789");
+  assert.equal(result.answer.checks[0].conclusion, "failure");
+});
+
+test("CODE_PATCH_VERIFY returns inconclusive evidence instead of rejecting an unsupported canonical patch string", async () => {
+  const result = await verifyCodePatch({ patch: "A diff without a GitHub commit, PR, or run reference." }, {
+    fetchImpl: async () => { throw new Error("must not call GitHub for an unparsed reference"); }
+  });
+
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.answer.conclusion, "no_checks");
+  assert.equal(result.uncertainty[0].code, "unsupported_patch_reference");
+});

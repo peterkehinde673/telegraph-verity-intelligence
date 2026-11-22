@@ -1,14 +1,28 @@
 import type { VerityEvidence, VerityResponse } from "../contracts/verity-response.js";
 
 type CheckRun = { name?: string; status?: string; conclusion?: string | null; html_url?: string; started_at?: string | null; completed_at?: string | null; app?: { name?: string } };
-type Answer = { repository: string; commit_sha: string; total_checks: number; successful: number; failed: number; pending: number; conclusion: "success" | "failure" | "pending" | "inconclusive" | "no_checks"; checks: Array<{ name: string; app: string; status: string; conclusion: string; url?: string }> };
-type Options = { fetchImpl?: typeof fetch; now?: () => string };
+type Answer = { repository: string; commit_sha: string; total_checks: number; successful: number; failed: number; pending: number; conclusion: "success" | "failure" | "cancelled" | "skipped" | "neutral" | "timed_out" | "pending" | "inconclusive" | "no_checks"; checks: Array<{ name: string; app: string; status: string; conclusion: string; url?: string }> };
+type Options = { fetchImpl?: typeof fetch; now?: () => string; timeoutMs?: number };
+
+type GitHubLookup = { payload?: Record<string, unknown>; error?: { code: string; message: string } };
+
+const SUPPORTED_CONCLUSIONS = new Set(["success", "failure", "cancelled", "skipped", "neutral", "timed_out"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 export async function verifyCodePatch(input: unknown, options: Options = {}): Promise<VerityResponse<Answer>> {
   const value = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
   const retrievedAt = options.now?.() ?? new Date().toISOString();
   const repository = typeof value.repository === "string" ? value.repository.trim() : "";
-  const sha = typeof value.commit_sha === "string" ? value.commit_sha.trim() : "";
+  let sha = typeof value.commit_sha === "string" ? value.commit_sha.trim() : "";
+  const pullNumber = typeof value.pull_number === "string" ? value.pull_number : "";
+  const runId = typeof value.run_id === "string" ? value.run_id : "";
+  const attemptNumber = typeof value.attempt_number === "string" ? value.attempt_number : "";
+  const patchReference = typeof value.patch === "string"
+    ? value.patch.trim()
+    : typeof value.patch_reference === "string" ? value.patch_reference.trim() : "";
   const empty = (conclusion: Answer["conclusion"]): Answer => ({
     repository, commit_sha: sha, total_checks: 0, successful: 0, failed: 0, pending: 0, conclusion, checks: []
   });
@@ -16,28 +30,92 @@ export async function verifyCodePatch(input: unknown, options: Options = {}): Pr
     intent: "CODE_PATCH_VERIFY", verdict, confidence: verdict === "rejected" ? 1 : 0,
     answer, evidence: [], uncertainty: [{ code, message }], retrieved_at: retrievedAt
   });
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || repository.includes(".."))
+  const canonicalReference = Boolean(patchReference);
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || repository.includes("..")) {
+    if (canonicalReference) return respond("insufficient_evidence", "unsupported_patch_reference", "Could not identify a GitHub repository commit, pull request, or workflow run. Provide a GitHub commit URL, pull request URL, Actions run URL, or owner/repo@commit.");
     return respond("rejected", "invalid_repository", "Provide a public GitHub repository in owner/repo format.");
-  if (!/^[a-fA-F0-9]{7,64}$/.test(sha))
+  }
+  const isPullReference = /^[1-9]\d*$/.test(pullNumber);
+  const isRunReference = /^[1-9]\d*$/.test(runId) && (!attemptNumber || /^[1-9]\d*$/.test(attemptNumber));
+  if (!sha && !isPullReference && !isRunReference) {
+    if (canonicalReference) return respond("insufficient_evidence", "unsupported_patch_reference", "The patch reference was not a supported commit, pull request, or GitHub Actions run. No CI result was inferred.");
     return respond("rejected", "invalid_commit_sha", "Provide a commit SHA of 7–64 hexadecimal characters.");
+  }
+  if (sha && !/^[a-fA-F0-9]{7,64}$/.test(sha)) {
+    if (canonicalReference) return respond("insufficient_evidence", "invalid_commit_reference", "The patch reference did not contain a valid commit SHA. No CI result was inferred.");
+    return respond("rejected", "invalid_commit_sha", "Provide a commit SHA of 7–64 hexadecimal characters.");
+  }
   const fetcher = options.fetchImpl ?? fetch;
   const headers: Record<string, string> = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
   if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  let api: Response;
-  let payload: Record<string, unknown>;
-  try {
-    api = await fetcher(`https://api.github.com/repos/${repository}/commits/${sha}/check-runs?per_page=100`, {
-      method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(8000)
-    });
-    if (api.status === 404) return respond("insufficient_evidence", "commit_or_checks_not_found", "GitHub could not find this public repository/commit or its check runs. Confirm the repository and SHA.");
-    if (api.status === 403 || api.status === 429) return respond("insufficient_evidence", "github_rate_limited", "GitHub API access was limited. Configure a scoped GITHUB_TOKEN or retry later.");
-    if (!api.ok) return respond("insufficient_evidence", "github_api_error", `GitHub Checks API returned HTTP ${api.status}.`);
-    payload = await api.json() as Record<string, unknown>;
-  } catch (error) {
-    return respond("insufficient_evidence", "github_checks_unavailable", error instanceof Error ? error.message.slice(0, 250) : "Could not retrieve GitHub check runs.");
+  const startedAt = Date.now();
+  const timeoutMs = Math.max(1, options.timeoutMs ?? 8_000);
+  const getJson = async (url: string): Promise<GitHubLookup> => {
+    const remainingMs = timeoutMs - (Date.now() - startedAt);
+    if (remainingMs <= 0) return { error: { code: "github_checks_timeout", message: "The GitHub lookup exceeded its time limit." } };
+    let response: Response;
+    try {
+      response = await fetcher(url, { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(remainingMs) });
+    } catch {
+      return { error: { code: "github_checks_unavailable", message: "Could not retrieve the requested GitHub CI evidence." } };
+    }
+    if (response.status === 404) return { error: { code: "commit_or_checks_not_found", message: "GitHub could not find the public repository, reference, or CI evidence." } };
+    if (response.status === 401 || response.status === 403 || response.status === 429) return { error: { code: "github_rate_limited", message: "GitHub API access was limited. Retry later or configure a scoped GITHUB_TOKEN." } };
+    if (!response.ok) return { error: { code: "github_api_error", message: `GitHub returned HTTP ${response.status} while retrieving CI evidence.` } };
+    try {
+      const payload: unknown = await response.json();
+      return isRecord(payload) ? { payload } : { error: { code: "github_invalid_response", message: "GitHub returned an invalid CI response." } };
+    } catch {
+      return { error: { code: "github_invalid_response", message: "GitHub returned an invalid CI response." } };
+    }
+  };
+
+  if (isPullReference) {
+    const lookup = await getJson(`https://api.github.com/repos/${repository}/pulls/${pullNumber}`);
+    if (lookup.error) return respond("insufficient_evidence", lookup.error.code, lookup.error.message);
+    const head = isRecord(lookup.payload?.head) ? lookup.payload.head : {};
+    const headSha = typeof head.sha === "string" ? head.sha : "";
+    if (!/^[a-fA-F0-9]{7,64}$/.test(headSha)) return respond("insufficient_evidence", "pull_request_head_unavailable", "GitHub returned no valid pull request head commit; CI evidence could not be checked.");
+    sha = headSha;
   }
-  const runs = Array.isArray(payload.check_runs) ? payload.check_runs as CheckRun[] : [];
+
+  if (isRunReference) {
+    const attemptPath = attemptNumber ? `/attempts/${attemptNumber}` : "";
+    const lookup = await getJson(`https://api.github.com/repos/${repository}/actions/runs/${runId}${attemptPath}`);
+    if (lookup.error) return respond("insufficient_evidence", lookup.error.code, lookup.error.message);
+    const run = lookup.payload ?? {};
+    const headSha = typeof run.head_sha === "string" ? run.head_sha : "";
+    const status = typeof run.status === "string" ? run.status : "unknown";
+    const rawConclusion = typeof run.conclusion === "string" ? run.conclusion.toLowerCase() : "";
+    if (headSha && /^[a-fA-F0-9]{7,64}$/.test(headSha)) sha = headSha;
+    if (status !== "completed") {
+      const pendingCheck: CheckRun = {
+        name: typeof run.name === "string" ? run.name : "GitHub Actions workflow run",
+        app: { name: "GitHub Actions" }, status, conclusion: "pending",
+        ...(typeof run.html_url === "string" ? { html_url: run.html_url } : {})
+      };
+      return summarizeChecks(repository, sha, [pendingCheck], retrievedAt);
+    }
+    if (!SUPPORTED_CONCLUSIONS.has(rawConclusion)) {
+      const rawState = rawConclusion || "missing";
+      return respond("insufficient_evidence", "unsupported_run_conclusion", `GitHub completed this run with unsupported conclusion '${rawState}'. No pass or failure was inferred.`);
+    }
+    const runCheck: CheckRun = {
+      name: typeof run.name === "string" ? run.name : "GitHub Actions workflow run",
+      app: { name: "GitHub Actions" }, status: "completed", conclusion: rawConclusion,
+      ...(typeof run.html_url === "string" ? { html_url: run.html_url } : {})
+    };
+    return summarizeChecks(repository, sha, [runCheck], retrievedAt);
+  }
+
+  const lookup = await getJson(`https://api.github.com/repos/${repository}/commits/${sha}/check-runs?per_page=100`);
+  if (lookup.error) return respond("insufficient_evidence", lookup.error.code, lookup.error.message);
+  const runs = Array.isArray(lookup.payload?.check_runs) ? lookup.payload.check_runs as CheckRun[] : [];
   if (!runs.length) return respond("insufficient_evidence", "no_check_runs", "No GitHub check runs were found for this commit; this is not proof that the patch builds or passes tests.");
+  return summarizeChecks(repository, sha, runs, retrievedAt);
+}
+
+function summarizeChecks(repository: string, sha: string, runs: CheckRun[], retrievedAt: string): VerityResponse<Answer> {
   const checks = runs.map(run => ({
     name: typeof run.name === "string" ? run.name : "unnamed check",
     app: typeof run.app?.name === "string" ? run.app.name : "unknown CI app",

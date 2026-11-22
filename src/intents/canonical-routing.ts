@@ -125,22 +125,60 @@ export function canonicalInputToLocal(
     const rawPatch = typeof input === "string" ? input : record?.patch;
     if (typeof rawPatch !== "string") return input;
     const value = rawPatch.trim();
-    const shorthand = value.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)@([a-fA-F0-9]{7,64})$/);
-    let repository = shorthand?.[1];
-    let commitSha = shorthand?.[2];
-    if (!repository) {
+    const embeddedUrl = value.match(/https:\/\/(?:www\.)?github\.com\/[^\s<>"']+/i)?.[0]?.replace(/[),.;]+$/, "");
+    const referenceValue = embeddedUrl || value;
+    const shorthand = referenceValue.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)@([a-fA-F0-9]{7,64})$/);
+    const pullShorthand = referenceValue.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/);
+    const runShorthand = referenceValue.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?$/);
+    if (shorthand?.[1] && shorthand[2]) {
+      return { repository: shorthand[1], commit_sha: shorthand[2] };
+    }
+    if (pullShorthand?.[1] && pullShorthand[2]) {
+      return { repository: pullShorthand[1], pull_number: pullShorthand[2], patch_reference: value };
+    }
+    if (runShorthand?.[1] && runShorthand[2]) {
+      return {
+        repository: runShorthand[1],
+        run_id: runShorthand[2],
+        ...(runShorthand[3] ? { attempt_number: runShorthand[3] } : {}),
+        patch_reference: value
+      };
+    }
+    if (/^https:\/\//i.test(referenceValue)) {
       try {
-        const url = new URL(value);
-        const match = url.hostname.toLowerCase() === "github.com"
-          ? url.pathname.match(/^\/([^/]+\/[^/]+)\/commit\/([a-fA-F0-9]{7,64})\/?$/)
-          : null;
-        repository = match?.[1];
-        commitSha = match?.[2];
+        const url = new URL(referenceValue);
+        if (!(["github.com", "www.github.com"].includes(url.hostname.toLowerCase())) || url.username || url.password) {
+          return { patch: value };
+        }
+        const segments = url.pathname.split("/").filter(Boolean);
+        const owner = segments[0];
+        const repo = segments[1]?.replace(/\.git$/i, "");
+        if (!owner || !repo || !/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
+          return { patch: value };
+        }
+        const repository = `${owner}/${repo}`;
+        if (segments[2] === "commit" && /^[a-fA-F0-9]{7,64}$/.test(segments[3] ?? "") && segments.length === 4) {
+          return { repository, commit_sha: segments[3] };
+        }
+        if (segments[2] === "pull" && /^[1-9]\d*$/.test(segments[3] ?? "")) {
+          return { repository, pull_number: segments[3], patch_reference: value };
+        }
+        if (segments[2] === "actions" && segments[3] === "runs" && /^[1-9]\d*$/.test(segments[4] ?? "")) {
+          const attemptIndex = segments[5] === "attempts" ? 6 : -1;
+          const attempt = attemptIndex >= 0 ? segments[attemptIndex] : undefined;
+          if (attemptIndex >= 0 && !/^[1-9]\d*$/.test(attempt ?? "")) return { patch: value };
+          if (segments.length > (attemptIndex >= 0 ? 7 : 5)) return { patch: value };
+          return {
+            repository,
+            run_id: segments[4],
+            ...(attempt ? { attempt_number: attempt } : {}),
+            patch_reference: value
+          };
+        }
       } catch {
         // The handler returns a typed validation error for unsupported change references.
       }
     }
-    if (repository && commitSha) return { repository, commit_sha: commitSha };
     return { patch: value };
   }
   const aliases = REQUEST_FIELD_ALIASES[canonicalIntent];
