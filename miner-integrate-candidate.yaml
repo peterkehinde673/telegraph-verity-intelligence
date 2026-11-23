@@ -44,6 +44,10 @@ endpoints:
             type: string
             intents: ["*"]
             description: One of the exact canonical intents declared for this endpoint.
+        optional:
+          # This endpoint is shared. Keep intent-specific fields optional in
+          # the transport declaration; the canonical Intent schema and handler
+          # validate the selected Intent's required inputs.
           - name: claim
             type: string
             intents: [FACT_CHECK_GENERAL]
@@ -152,7 +156,6 @@ endpoints:
             type: string
             intents: [CODE_PATCH_VERIFY_GENERAL]
             description: GitHub owner/repository at commit SHA, or public GitHub commit URL; reports available check runs.
-        optional:
           - name: input
             type: object
             intents: ["*"]
