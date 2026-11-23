@@ -46,6 +46,28 @@ test("SECURITY_REVIEW looks up exact PyPI package versions in OSV and returns ad
   assert.equal(result.evidence[0].url, "https://osv.dev/vulnerability/GHSA-example-1234");
 });
 
+test("SECURITY_REVIEW looks up RubyGems package URLs and natural-language targets in OSV", async () => {
+  for (const { target, version } of [
+    { target: "pkg:gem/nokogiri@1.19.7", version: "1.19.7" },
+    { target: "pkg:gem/nokogiri@1.9.1", version: "1.9.1" },
+    { target: "nokogiri 1.9.1 from RubyGems", version: "1.9.1" }
+  ]) {
+    let requestBody;
+    const result = await reviewSecurity({ target }, {
+      fetch: async (url, init) => {
+        assert.equal(url, "https://api.osv.dev/v1/query");
+        requestBody = JSON.parse(init.body);
+        return new Response(JSON.stringify({ vulns: [{ id: "GHSA-ruby-example", database_specific: { severity: "HIGH" } }] }), { status: 200 });
+      }
+    });
+
+    assert.deepEqual(requestBody, { package: { name: "nokogiri", ecosystem: "RubyGems" }, version });
+    assert.equal(result.answer.package_lookup.status, "matched");
+    assert.deepEqual(result.answer.package_lookup.package, { name: "nokogiri", version, ecosystem: "RubyGems" });
+    assert.deepEqual(result.answer.package_lookup.advisory_ids, ["GHSA-ruby-example"]);
+  }
+});
+
 test("SECURITY_REVIEW records OSV no-match and provider failure as distinct outcomes", async () => {
   const noMatch = await reviewSecurity({ target: "minimist 1.2.5 from npm" }, {
     fetch: async () => new Response(JSON.stringify({}), { status: 200 })

@@ -16,7 +16,7 @@ export interface SecurityReviewAnswer {
   dependency_scan_performed: boolean;
   package_lookup?: {
     status: "matched" | "no_matches" | "unavailable";
-    package?: { name: string; version: string; ecosystem: "npm" | "PyPI" };
+    package?: { name: string; version: string; ecosystem: "npm" | "PyPI" | "RubyGems" };
     advisory_ids: string[];
     advisory_count: number;
     highest_severity: "critical" | "high" | "medium" | "low" | "unknown";
@@ -34,7 +34,7 @@ export interface SecurityReviewOptions {
 interface PackageVersionTarget {
   name: string;
   version: string;
-  ecosystem: "npm" | "PyPI";
+  ecosystem: "npm" | "PyPI" | "RubyGems";
 }
 
 interface OsvVulnerability {
@@ -48,19 +48,23 @@ const PACKAGE_VERSION_PATTERN = "v?\\d+(?:\\.\\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?";
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 } as const;
 
 function parsePackageVersionTarget(target: string): PackageVersionTarget | null {
-  const purl = target.match(/\bpkg:(npm|pypi)\/((?:%40|@)[^/]+\/)?([^@/\s?#]+)@([^\s?#]+)/i);
+  const purl = target.match(/\bpkg:(npm|pypi|gem)\/((?:%40|@)[^/]+\/)?([^@/\s?#]+)@([^\s?#]+)/i);
   if (purl) {
     const rawEcosystem = purl[1];
     const name = purl[3];
     const version = purl[4];
     if (!rawEcosystem || !name || !version) return null;
-    const ecosystem = rawEcosystem.toLowerCase() === "npm" ? "npm" : "PyPI";
+    const normalizedEcosystem = rawEcosystem.toLowerCase();
+    const ecosystem = normalizedEcosystem === "npm" ? "npm" : normalizedEcosystem === "gem" ? "RubyGems" : "PyPI";
     const scope = (purl[2] ?? "").replace(/^%40/i, "@");
     return { name: `${scope}${name}`, version, ecosystem };
   }
 
-  const ecosystemMatches = [...target.matchAll(/\b(npm|node(?:\.js)?|pypi|pip|python)\b/gi)]
-    .map(match => /^(?:npm|node)/i.test(match[1] ?? "") ? "npm" : "PyPI");
+  const ecosystemMatches = [...target.matchAll(/\b(npm|node(?:\.js)?|pypi|pip|python|rubygems|gem)\b/gi)]
+    .map(match => {
+      const value = match[1] ?? "";
+      return /^(?:npm|node)/i.test(value) ? "npm" : /^(?:rubygems|gem)$/i.test(value) ? "RubyGems" : "PyPI";
+    });
   const ecosystems = [...new Set(ecosystemMatches)];
   if (ecosystems.length !== 1) return null;
   const ecosystem = ecosystems[0];
@@ -72,7 +76,7 @@ function parsePackageVersionTarget(target: string): PackageVersionTarget | null 
   );
   const pairs = [...target.matchAll(pairPattern)]
     .map(match => ({ name: match.groups?.name ?? "", version: match.groups?.version ?? "" }))
-    .filter(({ name }) => !/^(?:package|dependency|version|npm|pypi|python|pip)$/i.test(name));
+    .filter(({ name }) => !/^(?:package|dependency|version|npm|pypi|python|pip|rubygems|gem)$/i.test(name));
   const unique = [...new Map(pairs.map(pair => [`${pair.name.toLowerCase()}@${pair.version}`, pair])).values()];
   if (unique.length !== 1) return null;
   const exactPair = unique[0];
