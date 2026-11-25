@@ -13,7 +13,7 @@
     "validate:miner": "node scripts/validate-miner-yaml.mjs",
     "preflight:miner": "node scripts/preflight-miner-template.mjs",
     "preflight:registration": "npm run verify:telegraph && npm run preflight:miner",
-    "smoke:render": "node scripts/smoke-render-api.mjs",
+    "smoke:render": "node scripts/smoke-render-readonly.mjs",
     "preflight:deployment": "npm run build && npm run smoke:render",
     "verify:miner-live": "node scripts/verify-live-miner.mjs",
     "validate:miner-integrate": "node scripts/validate-miner-integrate.mjs"

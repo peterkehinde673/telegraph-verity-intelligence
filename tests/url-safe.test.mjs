@@ -15,14 +15,27 @@ test("URL_SAFE reports threat matches from the configured reputation provider", 
   assert.equal(result.evidence.length, 1);
 });
 
-test("URL_SAFE does not claim safety when no reputation provider is configured", async () => {
+test("URL_SAFE abstains when every configured reputation source is unavailable", async () => {
   const result = await checkUrlSafe("https://example.com", {
-    now: () => "2026-10-12T00:00:00.000Z"
+    now: () => "2026-10-12T00:00:00.000Z",
+    certLookupImpl: async () => { throw new Error("controlled feed outage"); }
   });
 
   assert.equal(result.verdict, "insufficient_evidence");
   assert.equal(result.confidence, 0);
   assert.equal(result.answer.safe_on_checked_feeds, false);
+});
+
+test("URL_SAFE reports a CERT Polska no-match without claiming the URL is safe", async () => {
+  const result = await checkUrlSafe("https://example.com", {
+    now: () => "2026-10-12T00:00:00.000Z",
+    certLookupImpl: async () => false
+  });
+
+  assert.equal(result.verdict, "not_found");
+  assert.equal(result.answer.provider, "cert-polska");
+  assert.equal(result.answer.safe_on_checked_feeds, false);
+  assert.equal(result.uncertainty[0]?.code, "feed_non_match_is_not_a_guarantee");
 });
 
 test("URL_SAFE rejects invalid and non-HTTP URLs", async () => {

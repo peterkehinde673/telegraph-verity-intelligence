@@ -16,13 +16,23 @@ const server = createServer(async (request, response) => {
   const isIntentRequest = request.method === "POST" && url.pathname === "/v1/intent";
   const intentRequestStartedAt = Date.now();
   let loggedIntent: string | null = null;
+  let loggedVerdict: string | null = null;
+  let loggedEvidenceCount: number | null = null;
+  let loggedUncertaintyCodes: string[] = [];
+  let loggedErrorCode: string | null = null;
+  let loggedResponseSchemaValid: boolean | null = null;
   if (isIntentRequest) {
     response.once("finish", () => {
       process.stdout.write(`${JSON.stringify({
         event: "intent_request_completed",
         intent: loggedIntent,
         status_code: response.statusCode,
-        duration_ms: Date.now() - intentRequestStartedAt
+        duration_ms: Date.now() - intentRequestStartedAt,
+        ...(loggedVerdict ? { verdict: loggedVerdict } : {}),
+        ...(loggedEvidenceCount !== null ? { evidence_count: loggedEvidenceCount } : {}),
+        ...(loggedUncertaintyCodes.length ? { uncertainty_codes: loggedUncertaintyCodes } : {}),
+        ...(loggedErrorCode ? { error_code: loggedErrorCode } : {}),
+        ...(loggedResponseSchemaValid !== null ? { response_schema_valid: loggedResponseSchemaValid } : {})
       })}\n`);
     });
   }
@@ -68,6 +78,7 @@ const server = createServer(async (request, response) => {
       loggedIntent = intentRequest?.intent ?? null;
 
       if (!intentRequest) {
+        loggedErrorCode = "invalid_request";
         sendJson(response, 400, {
           error: "invalid_request",
           message: "Request must include the selected intent and its input. For example: {\"intent\":\"SSL_VERIFICATION_CERT\",\"params\":{\"host\":\"github.com\"}}."
@@ -76,6 +87,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (!isTelegraphIntent(intentRequest.intent)) {
+        loggedErrorCode = "unsupported_intent";
         sendJson(response, 404, {
           error: "unsupported_intent",
           message: "The requested Intent is not supported by Verity."
@@ -86,6 +98,7 @@ const server = createServer(async (request, response) => {
       const result = await router.dispatch(intentRequest);
 
       if (!result) {
+        loggedErrorCode = "intent_not_implemented";
         sendJson(response, 501, {
           error: "intent_not_implemented",
           intent: intentRequest.intent,
@@ -96,6 +109,8 @@ const server = createServer(async (request, response) => {
 
       const responseErrors = validateVerityResponse(result, intentRequest.intent);
       if (responseErrors.length > 0) {
+        loggedErrorCode = "invalid_intent_response";
+        loggedResponseSchemaValid = false;
         sendJson(response, 502, {
           error: "invalid_intent_response",
           intent: intentRequest.intent,
@@ -105,17 +120,26 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      loggedVerdict = result.verdict;
+      loggedEvidenceCount = result.evidence.length;
+      loggedUncertaintyCodes = [...new Set(result.uncertainty
+        .map(item => item.code)
+        .filter((code): code is string => typeof code === "string" && /^[a-z0-9_:-]{1,80}$/i.test(code)))].slice(0, 8);
+      loggedResponseSchemaValid = true;
       sendJson(response, 200, result);
     } catch (error) {
       if (error instanceof IntentProviderUnavailableError) {
+        loggedErrorCode = "provider_unavailable";
         sendJson(response, 503, { error: "provider_unavailable", message: error.message });
         return;
       }
       if (error instanceof IntentRequestRejectedError) {
+        loggedErrorCode = "request_rejected";
         sendJson(response, 422, { error: "request_rejected", message: error.message });
         return;
       }
       if (error instanceof SyntaxError) {
+        loggedErrorCode = "invalid_json";
         sendJson(response, 400, {
           error: "invalid_json",
           message: "Request body must contain valid JSON."
@@ -124,6 +148,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (error instanceof Error && error.message === "request_body_too_large") {
+        loggedErrorCode = "request_body_too_large";
         sendJson(response, 413, {
           error: "request_body_too_large",
           message: "Request body exceeds the configured limit."
@@ -131,6 +156,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      loggedErrorCode = "internal_error";
       sendJson(response, 500, {
         error: "internal_error",
         message: "The request could not be processed."
