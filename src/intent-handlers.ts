@@ -78,6 +78,42 @@ export interface IntentProviderDependencies {
   DNS_RECORD_LOOKUP?: DnsLookupOptions;
 }
 
+function normalizeFactCheckClaim(value: string): string {
+  return value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+async function googleFactCheckClaim(
+  claim: string,
+  apiKey: string
+): ReturnType<NonNullable<FactCheckOptions["checkImpl"]>> {
+  const normalizedClaim = normalizeFactCheckClaim(claim);
+  const results = await googleFactCheck(claim, apiKey);
+  const matchingResults = results.filter((result) =>
+    typeof result.text === "string" && normalizeFactCheckClaim(result.text) === normalizedClaim
+  );
+  const reviews = matchingResults.flatMap((result) => result.claimReview ?? []);
+  const evidence = reviews.filter((review) => review.url).map((review) => ({
+    source_id: `google-fact-check:${review.url!}`,
+    source_type: "google-fact-check",
+    title: review.title ?? "Fact-check review",
+    ...(review.url ? { url: review.url } : {}),
+    ...(review.textualRating ? { excerpt: review.textualRating } : {}),
+    ...(review.reviewDate ? { published_at: review.reviewDate } : {})
+  }));
+  const ratings = [...new Set(reviews.map((review) => review.textualRating?.trim()).filter((rating): rating is string => Boolean(rating)))];
+  const normalizedRatings = ratings.map((rating) => rating.toLowerCase());
+  const falseLike = normalizedRatings.some((rating) => /false|incorrect|misleading|pants on fire/.test(rating));
+  const trueLike = normalizedRatings.some((rating) => /true|correct|accurate/.test(rating));
+  const verdict = falseLike && trueLike ? "mixed" : falseLike ? "false" : trueLike ? "true" : "unverified";
+  const explanation = matchingResults.length === 0
+    ? "No exact claim-text match was returned; related search results were excluded."
+    : ratings.length > 0
+      ? `Published fact-check ratings for the matching claim: ${ratings.join("; ")}.`
+      : "A matching claim was returned without a textual rating.";
+
+  return { verdict, explanation, evidence };
+}
+
 function stringInput(input: unknown, field: string): string {
   if (typeof input === "string") return input;
   if (input && typeof input === "object") {
@@ -198,7 +234,7 @@ export function createIntentHandlers(
   providers: IntentProviderDependencies = {}
 ): Partial<Record<VerityIntent, IntentHandler>> {
   return {
-    FACT_CHECK: handler((input) => factCheck(stringInput(input, "claim"), providers.FACT_CHECK ?? (process.env.GOOGLE_FACT_CHECK_API_KEY ? { checkImpl: async (claim) => { const results = await googleFactCheck(claim, process.env.GOOGLE_FACT_CHECK_API_KEY!); const reviews = results.flatMap((item) => item.claimReview ?? []); const evidence = reviews.filter((review) => review.url).map((review) => ({ source_id: `google-fact-check:${review.url!}`, source_type: "google-fact-check", title: review.title ?? "Fact-check review", ...(review.url ? { url: review.url } : {}), ...(review.textualRating ? { excerpt: review.textualRating } : {}), ...(review.reviewDate ? { published_at: review.reviewDate } : {}) })); const ratings = reviews.map((review) => (review.textualRating ?? "").toLowerCase()); const falseLike = ratings.some((r) => /false|incorrect|misleading|pants on fire/.test(r)); const trueLike = ratings.some((r) => /true|correct|accurate/.test(r)); const verdict = falseLike && trueLike ? "mixed" : falseLike ? "false" : trueLike ? "true" : "unverified"; return { verdict, explanation: reviews[0]?.textualRating ? `Published fact-check rating: ${reviews[0].textualRating}.` : "No matching published rating was returned.", evidence }; } } : undefined))),
+    FACT_CHECK: handler((input) => factCheck(stringInput(input, "claim"), providers.FACT_CHECK ?? (process.env.GOOGLE_FACT_CHECK_API_KEY ? { checkImpl: (claim) => googleFactCheckClaim(claim, process.env.GOOGLE_FACT_CHECK_API_KEY!) } : undefined))),
     RESEARCH_QUERY: handler((input) => researchQuery(stringInput(input, "query"), providers.RESEARCH_QUERY ?? defaultResearchQueryOptions())),
     RESEARCH_SYNTHESIS: handler(async (input) => {
       const value = objectInput(input);
