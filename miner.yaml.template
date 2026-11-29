@@ -9,7 +9,7 @@ description: >
   Evidence-grounded intelligence provider for research, content verification,
   media authenticity, and cybersecurity analysis.
 
-base_url: https://telegraph-verity-intelligence-api.onrender.com
+base_url: https://telegraph-verity-intelligence-pjum.onrender.com
 
 docs:
   website: https://github.com/peterkehinde673/telegraph-verity-intelligence
