@@ -858,7 +858,21 @@ test("canonical code review maps static findings without claiming approval on a 
 });
 
 test("canonical security review limits target input to source text and labels heuristic findings", async () => {
-  const router = createIntentRouter(createIntentHandlers());
+  const router = createIntentRouter({
+    SECURITY_REVIEW: input => reviewSecurity(input, {
+      siteProbe: async url => ({
+        status: "observed",
+        url,
+        http_status: 200,
+        tls_valid: true,
+        headers: {
+          "strict-transport-security": "max-age=31536000",
+          "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+          "x-content-type-options": "nosniff"
+        }
+      })
+    })
+  });
   const result = await router.dispatch({
     intent: "SECURITY_REVIEW_GENERAL",
     input: { target: 'const config = { password: "secret-value-long-enough" };' }
@@ -875,15 +889,85 @@ test("canonical security review limits target input to source text and labels he
     intent: "SECURITY_REVIEW_GENERAL",
     input: { target: "const value = 1;" }
   });
-  assert.equal(noMatches.answer.verdict, "Secure");
+  assert.equal(noMatches.answer.verdict, "Needs changes");
   assert.equal(noMatches.answer.vulnerability_count, 0);
   assert.match(noMatches.answer.summary, /cannot certify the target as secure/i);
   assert.deepEqual(validateVerityResponse(noMatches, "SECURITY_REVIEW_GENERAL"), []);
 
-  await assert.rejects(
-    router.dispatch({ intent: "SECURITY_REVIEW_GENERAL", input: { target: "https://example.org/repo" } }),
-    /Provide source code or configuration/
-  );
+  const site = await router.dispatch({ intent: "SECURITY_REVIEW_GENERAL", input: { target: "https://example.org/repo" } });
+  assert.equal(site.answer.verdict, "Secure");
+  assert.equal(site.answer.vulnerability_count, 0);
+  assert.match(site.summary, /bounded HTTP\/TLS/i);
+  assert.ok(site.evidence.some(item => item.source_type === "site-security-header-snapshot"));
+  assert.ok(site.uncertainty.some(item => item.code === "site_header_snapshot_scope"));
+  assert.deepEqual(validateVerityResponse(site, "SECURITY_REVIEW_GENERAL"), []);
+
+  const proseTarget = await router.dispatch({
+    intent: "SECURITY_REVIEW_GENERAL",
+    input: { target: "Review this service for authentication and input validation risks." }
+  });
+  assert.equal(proseTarget.answer.verdict, "Needs changes");
+  assert.match(proseTarget.summary, /static security heuristic/i);
+  assert.deepEqual(validateVerityResponse(proseTarget, "SECURITY_REVIEW_GENERAL"), []);
+});
+
+test("SECURITY_REVIEW_GENERAL inspects bounded site headers and answers unavailable observations", async () => {
+  const makeRouter = siteProbe => createIntentRouter({
+    SECURITY_REVIEW: input => reviewSecurity(input, { siteProbe })
+  });
+  const observedRouter = makeRouter(async url => ({
+    status: "observed",
+    url,
+    http_status: 200,
+    tls_valid: true,
+    headers: { "content-type": "text/html; charset=utf-8", "x-powered-by": "ExampleServer" }
+  }));
+  const observed = await observedRouter.dispatch({
+    intent: "SECURITY_REVIEW_GENERAL",
+    input: { target: "example.test" }
+  });
+  assert.equal(observed.answer.verdict, "Needs changes");
+  assert.equal(observed.answer.vulnerability_count, observed.issues.length);
+  assert.ok(observed.issues.includes("site-missing-csp"));
+  assert.ok(observed.issues.includes("site-discloses-platform-header"));
+  assert.deepEqual(validateVerityResponse(observed, "SECURITY_REVIEW_GENERAL"), []);
+
+  const apiRouter = makeRouter(async url => ({
+    status: "observed",
+    url,
+    http_status: 200,
+    tls_valid: true,
+    headers: { "content-type": "application/json" }
+  }));
+  const apiResponse = await apiRouter.dispatch({
+    intent: "SECURITY_REVIEW_GENERAL",
+    input: { target: "https://api.example.test/status" }
+  });
+  assert.ok(!apiResponse.issues.includes("site-missing-csp"));
+  assert.ok(!apiResponse.issues.includes("site-missing-framing-control"));
+  assert.deepEqual(validateVerityResponse(apiResponse, "SECURITY_REVIEW_GENERAL"), []);
+
+  const unavailableRouter = makeRouter(async url => ({ status: "unavailable", url }));
+  const unavailable = await unavailableRouter.dispatch({
+    intent: "SECURITY_REVIEW_GENERAL",
+    input: { target: "https://example.test" }
+  });
+  assert.equal(unavailable.answer.verdict, "Needs changes");
+  assert.equal(unavailable.answer.vulnerability_count, 0);
+  assert.match(unavailable.summary, /not a clean security result/i);
+  assert.ok(unavailable.uncertainty.some(item => item.code === "site_observation_unavailable"));
+  assert.deepEqual(validateVerityResponse(unavailable, "SECURITY_REVIEW_GENERAL"), []);
+});
+
+test("SECURITY_REVIEW_GENERAL detects scoped Solidity risk patterns with line evidence", async () => {
+  const router = createIntentRouter(createIntentHandlers());
+  const result = await router.dispatch({
+    intent: "SECURITY_REVIEW_GENERAL",
+    input: { target: "pragma solidity ^0.8.0; contract Vault { function withdraw() public { require(tx.origin == owner); } }" }
+  });
+  assert.ok(result.issues.includes("solidity-tx-origin-authorization"));
+  assert.equal(result.answer.vulnerability_count, result.issues.length);
+  assert.deepEqual(validateVerityResponse(result, "SECURITY_REVIEW_GENERAL"), []);
 });
 
 test("HTTP request contract rejects requests without an intent", () => {

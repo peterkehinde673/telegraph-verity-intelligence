@@ -118,6 +118,7 @@ function adaptCanonicalResponse(
     }
     const issues = rows(answer.findings);
     const packageLookup = asRecord(answer.package_lookup);
+    const siteLookup = asRecord(answer.site_lookup);
     const packageInfo = asRecord(packageLookup?.package);
     const advisoryIds = Array.isArray(packageLookup?.advisory_ids)
       ? packageLookup.advisory_ids.filter((item): item is string => typeof item === "string")
@@ -139,13 +140,23 @@ function adaptCanonicalResponse(
     const packageSeverity = String(packageLookup?.highest_severity ?? "unknown").toLowerCase();
     const packageHigh = packageSeverity === "critical" || packageSeverity === "high";
     const totalIssues = issues.length + advisoryCount;
-    const verdict = packageStatus === "unavailable"
-      ? "Needs changes"
-      : strongest >= 3 || packageHigh
-        ? "Insecure"
-        : (packageStatus === "no_matches" || packageStatus === undefined) && issues.length === 0
-          ? "Secure"
-          : "Needs changes";
+    const siteStatus = siteLookup?.status;
+    const siteIsHttp = issues.some(finding => finding.rule_id === "site-cleartext-http");
+    const verdict = siteStatus
+      ? siteStatus === "observed"
+        ? siteIsHttp
+          ? "Insecure"
+          : issues.length === 0
+            ? "Secure"
+            : "Needs changes"
+        : "Needs changes"
+      : packageStatus === "unavailable"
+        ? "Needs changes"
+        : strongest >= 3 || packageHigh
+          ? "Insecure"
+          : packageStatus === "no_matches" && issues.length === 0
+            ? "Secure"
+            : "Needs changes";
     let summary: string;
     if (packageStatus === "matched") {
       const displayedIds = advisoryIds.slice(0, 12);
@@ -160,6 +171,16 @@ function adaptCanonicalResponse(
       summary = `OSV returned no known advisory records for ${packageTarget} at ${String(packageLookup?.retrieved_at ?? "the lookup time")}. This is limited to OSV data and does not prove the package or application is secure.`;
     } else if (packageStatus === "unavailable") {
       summary = `The OSV lookup for ${packageTarget} could not be completed. No clean result was inferred and the vulnerability count is not a confirmed zero.`;
+    } else if (siteStatus === "observed") {
+      const checkedUrl = typeof siteLookup?.url === "string" ? siteLookup.url : "the requested site";
+      const checkedAt = typeof siteLookup?.retrieved_at === "string" ? siteLookup.retrieved_at : "the observation time";
+      const redirect = typeof siteLookup?.http_status === "number" && siteLookup.http_status >= 300 && siteLookup.http_status < 400
+        ? " The response redirected; the destination was not followed."
+        : "";
+      summary = `A bounded HTTP/TLS and selected security-header snapshot of ${checkedUrl} at ${checkedAt} found ${issues.length} potential configuration weakness(es). This did not inspect source code, dependencies, authenticated pages, or application behavior.${redirect}`;
+    } else if (siteStatus === "unavailable") {
+      const checkedUrl = typeof siteLookup?.url === "string" ? siteLookup.url : "the requested site";
+      summary = `A bounded HTTP/TLS observation of ${checkedUrl} could not be completed. No vulnerability count could be confirmed; the numeric zero is not a clean security result.`;
     } else {
       summary = issues.length === 0
         ? "No configured static security heuristic matched. This limited source-text scan cannot certify the target as secure; use a complete code, dependency, and runtime review."
