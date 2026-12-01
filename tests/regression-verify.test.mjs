@@ -1,6 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { verifyRegression } from "../dist/intents/regression-verify.js";
+import { verifyCanonicalRegression, verifyRegression } from "../dist/intents/regression-verify.js";
+
+test("REGRESSION_VERIFY_GENERAL reports unsupported non-empty references as inconclusive without HTTP rejection", async () => {
+  const result = await verifyCanonicalRegression({ change: "build failed in the latest release" }, {
+    now: () => "2026-12-01T00:00:00.000Z",
+    fetchImpl: async () => { throw new Error("GitHub should not be called for an unsupported reference"); }
+  });
+
+  assert.equal(result.intent, "REGRESSION_VERIFY_GENERAL");
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.answer.verdict, "inconclusive");
+  assert.equal(result.answer.regression_found, false);
+  assert.equal(result.uncertainty[0].code, "regression_reference_unsupported");
+});
 
 test("REGRESSION_VERIFY executes allowlisted HTTPS GET checks and assertions", async () => {
   const calls = [];

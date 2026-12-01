@@ -35,7 +35,7 @@ endpoints:
       answer, evidence, uncertainty, and retrieval timestamp. Evidence gaps return an
       explicit insufficient_evidence envelope when possible; invalid requests that cannot
       be processed return HTTP 422 with an error and message.
-    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, SLA_COMPLIANCE_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, AI_TEXT_DETECTION_GENERAL, DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, MALWARE_DETECTION_HASH, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_IP_REPUTATION_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
+    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, SLA_COMPLIANCE_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_IP_REPUTATION_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
     content_type: application/json
     params:
       body:
@@ -66,7 +66,7 @@ endpoints:
             description: Search query for the selected search intent.
           - name: text
             type: string
-            intents: [SENTIMENT_ANALYSIS_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, AI_TEXT_DETECTION_GENERAL, CONTENT_MODERATION_GENERAL, PLAGIARISM_DETECTION_GENERAL]
+            intents: [SENTIMENT_ANALYSIS_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, CONTENT_MODERATION_GENERAL, PLAGIARISM_DETECTION_GENERAL]
             description: Text analyzed by the selected intent. PLAGIARISM_DETECTION_GENERAL also requires comparison_documents.
           - name: address
             type: string
@@ -118,8 +118,8 @@ endpoints:
             description: DNS record type. Email security supports A, AAAA, CAA, CNAME, HTTPS, MX, NS, PTR, SOA, SRV, TLSA, and TXT; DNS record lookup accepts A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV, or PTR.
           - name: indicator
             type: string
-            intents: [MALWARE_DETECTION_HASH, THREAT_INTELLIGENCE_INDICATOR]
-            description: File hash for malware lookup, or IP/domain/URL/CVE/hash indicator for threat intelligence. A no-match is inconclusive.
+            intents: [THREAT_INTELLIGENCE_INDICATOR]
+            description: IP/domain/URL/CVE/hash or threat-actor indicator for threat intelligence. A no-match is scoped to the queried source.
           - name: cve_id
             type: string
             intents: [CVE_LOOKUP_CVSS, VULNERABILITY_TRIAGE_GENERAL]
@@ -151,7 +151,7 @@ endpoints:
           - name: change
             type: string
             intents: [REGRESSION_VERIFY_GENERAL]
-            description: Change reference. A historical test baseline is not available, so regression attribution may be reported unavailable.
+            description: GitHub commit URL, pull-request URL, Actions run URL, or owner/repository@commit-SHA. Compares checks with a baseline; unsupported references return an explicit inconclusive result.
           - name: patch
             type: string
             intents: [CODE_PATCH_VERIFY_GENERAL]
@@ -193,6 +193,68 @@ intent_mapping:
     output:
       certificate_valid:
         path: answer.certificate_valid
+  SECURITY_REVIEW_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: SECURITY_REVIEW_GENERAL
+      target:
+        from: target
+    output:
+      verdict:
+        path: answer.verdict
+      vulnerability_count:
+        path: answer.vulnerability_count
+      issues:
+        path: answer.issues
+      summary:
+        path: answer.summary
+  REGRESSION_VERIFY_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: REGRESSION_VERIFY_GENERAL
+      change:
+        from: change
+    output:
+      regression_found:
+        path: answer.regression_found
+      verdict:
+        path: answer.verdict
+      failing_tests:
+        path: answer.failing_tests
+      summary:
+        path: answer.summary
+  CODE_PATCH_VERIFY_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: CODE_PATCH_VERIFY_GENERAL
+      patch:
+        from: patch
+    output:
+      conclusion:
+        path: answer.conclusion
+      passed:
+        path: answer.passed
+      commit:
+        path: answer.commit
+      pipeline:
+        path: answer.pipeline
+  VULNERABILITY_TRIAGE_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: VULNERABILITY_TRIAGE_GENERAL
+      cve_id:
+        from: cve_id
+    output:
+      cvss_base_score:
+        path: answer.cvss_base_score
 
 input_schema:
   type: object
@@ -216,7 +278,6 @@ input_schema:
         - CONTENT_EXTRACTION_GENERAL
         - CONTENT_VERIFICATION_GENERAL
         - TEXT_AUTHENTICITY_CHECK_GENERAL
-        - AI_TEXT_DETECTION_GENERAL
         - DEEPFAKE_DETECTION_GENERAL
         - MEDIA_AUTHENTICITY_CHECK_GENERAL
         - IMAGE_VERIFICATION_GENERAL
@@ -224,7 +285,6 @@ input_schema:
         - CONTENT_MODERATION_GENERAL
         - URL_SCAN_VERDICT
         - EMAIL_SECURITY_GENERAL
-        - MALWARE_DETECTION_HASH
         - CVE_LOOKUP_CVSS
         - SSL_VERIFICATION_CERT
         - DNS_RECORD_LOOKUP_GENERAL
@@ -296,7 +356,7 @@ input_schema:
       description: DNS record type for email-security or DNS-record lookup.
     indicator:
       type: string
-      description: Malware hash or threat-intelligence indicator.
+      description: THREAT_INTELLIGENCE_INDICATOR indicator.
     cve_id:
       type: string
       description: CVE_LOOKUP_CVSS or VULNERABILITY_TRIAGE_GENERAL identifier.
@@ -328,7 +388,7 @@ input_schema:
       description: SECURITY_REVIEW_GENERAL source or configuration text.
     change:
       type: string
-      description: REGRESSION_VERIFY_GENERAL change reference.
+      description: REGRESSION_VERIFY_GENERAL GitHub commit, pull request, Actions run, or owner/repository@commit-SHA reference.
     patch:
       type: string
       description: CODE_PATCH_VERIFY_GENERAL GitHub commit reference.
@@ -473,6 +533,11 @@ output_schema:
       items: { type: string }
     passed:
       type: boolean
+    regression_found:
+      type: boolean
+    failing_tests:
+      type: array
+      items: { type: string }
     commit:
       type: string
     pipeline:
@@ -481,7 +546,7 @@ output_schema:
       type: string
     malicious:
       type: boolean
-      description: Emitted only for an attributable positive hash/threat finding. Feed no-match or unavailable results return an inconclusive response without converting absence of evidence into malicious=false.
+      description: Threat classification where supported. A no-match or unavailable source is not proof that an indicator is benign.
     certificate_valid:
       type: boolean
       description: SSL_VERIFICATION_CERT result after certificate validation.
@@ -539,7 +604,6 @@ semantics:
     - CONTENT_EXTRACTION_GENERAL
     - CONTENT_VERIFICATION_GENERAL
     - TEXT_AUTHENTICITY_CHECK_GENERAL
-    - AI_TEXT_DETECTION_GENERAL
     - DEEPFAKE_DETECTION_GENERAL
     - MEDIA_AUTHENTICITY_CHECK_GENERAL
     - IMAGE_VERIFICATION_GENERAL
@@ -547,7 +611,6 @@ semantics:
     - CONTENT_MODERATION_GENERAL
     - URL_SCAN_VERDICT
     - EMAIL_SECURITY_GENERAL
-    - MALWARE_DETECTION_HASH
     - CVE_LOOKUP_CVSS
     - SSL_VERIFICATION_CERT
     - DNS_RECORD_LOOKUP_GENERAL
