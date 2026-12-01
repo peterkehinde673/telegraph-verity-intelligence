@@ -394,7 +394,7 @@ test("canonical wallet balance uses a block-pinned Ethereum RPC result in Gwei",
   const result = await router.dispatch({ intent: "ONCHAIN_METRIC_VERIFY_GENERAL", input: { address: `0x${"a".repeat(40)}`, block: 123 } });
   assert.equal(result.answer.balance_gwei, 1.234567);
   assert.equal(result.answer.block, "123");
-  assert.equal(result.answer.chain, "ethereum-mainnet");
+  assert.equal(result.answer.chain, "ethereum");
   assert.deepEqual(validateVerityResponse(result, "ONCHAIN_METRIC_VERIFY_GENERAL"), []);
 });
 
