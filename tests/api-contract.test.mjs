@@ -325,7 +325,7 @@ test("canonical research synthesis retrieves evidence and labels its extractive 
   });
 
   assert.equal(result.verdict, "likely");
-  assert.match(result.answer, /source excerpts/);
+  assert.match(result.answer, /A source-backed reference description/);
   assert.equal(result.source_count, 1);
   assert.ok(result.brief.length <= 80);
   assert.deepEqual(result.sources, ["https://en.wikipedia.org/wiki/Reference"]);

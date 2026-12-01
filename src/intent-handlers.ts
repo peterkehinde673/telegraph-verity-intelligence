@@ -263,6 +263,144 @@ function defaultResearchQueryOptions(): ResearchQueryOptions {
   };
 }
 
+type ResearchSource = {
+  source_id: string;
+  source_type?: string;
+  title: string;
+  excerpt?: string | null;
+  url?: string | null;
+  published_at?: string | null;
+};
+
+const RESEARCH_STOP_WORDS = new Set([
+  "about", "after", "also", "and", "are", "but", "can", "did", "does", "for", "from", "has", "have", "how", "into",
+  "its", "more", "most", "not", "of", "on", "that", "the", "their", "then", "there", "these", "this", "through", "to",
+  "was", "were", "what", "when", "where", "which", "while", "who", "why", "with"
+]);
+
+function researchTerms(text: string): string[] {
+  return [...new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])
+    .filter((word) => !RESEARCH_STOP_WORDS.has(word)))];
+}
+
+function sourceUrlKey(value: string): { key: string; host: string } | null {
+  try {
+    const url = new URL(value);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return null;
+    url.hash = "";
+    url.search = "";
+    return { key: `${url.origin}${url.pathname}`.replace(/\/$/, "").toLowerCase(), host: url.hostname.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+function rankResearchSources(question: string, sources: ResearchSource[]): ResearchSource[] {
+  const terms = researchTerms(question);
+  const seenUrls = new Set<string>();
+  const ranked = sources.flatMap((source, index) => {
+    const title = typeof source.title === "string" ? source.title.replace(/\s+/g, " ").trim() : "";
+    const excerpt = typeof source.excerpt === "string" ? source.excerpt.replace(/\s+/g, " ").trim() : "";
+    const sourceId = typeof source.source_id === "string" ? source.source_id.trim() : "";
+    const parsedUrl = typeof source.url === "string" ? sourceUrlKey(source.url) : null;
+    if (!title || !excerpt || !sourceId || !parsedUrl || seenUrls.has(parsedUrl.key)) return [];
+    seenUrls.add(parsedUrl.key);
+    const titleTerms = new Set(researchTerms(title));
+    const excerptTerms = new Set(researchTerms(excerpt));
+    const titleMatches = terms.filter((term) => titleTerms.has(term)).length;
+    const matches = terms.filter((term) => titleTerms.has(term) || excerptTerms.has(term)).length;
+    const relevance = terms.length ? matches / terms.length + titleMatches / (terms.length * 2) : 0;
+    return [{ source: { ...source, title, excerpt }, host: parsedUrl.host, index, relevance }];
+  }).sort((a, b) => b.relevance - a.relevance || a.index - b.index);
+
+  const selected: typeof ranked = [];
+  const usedHosts = new Set<string>();
+  for (const candidate of ranked) {
+    if (selected.length >= 10) break;
+    if (usedHosts.has(candidate.host)) continue;
+    usedHosts.add(candidate.host);
+    selected.push(candidate);
+  }
+  for (const candidate of ranked) {
+    if (selected.length >= 10) break;
+    if (!selected.includes(candidate)) selected.push(candidate);
+  }
+  return selected.map((item) => item.source);
+}
+
+async function defaultResearchSynthesisSearch(question: string): Promise<ResearchSource[]> {
+  const apiKey = process.env.JINA_API_KEY?.trim();
+  const [jinaResult, wikipediaResult] = await Promise.allSettled([
+    apiKey ? jinaWebSearch(question, { apiKey }) : Promise.resolve([]),
+    wikipediaSearch(question)
+  ]);
+  const sources: ResearchSource[] = [];
+  let failedProviders = 0;
+  if (jinaResult.status === "fulfilled") sources.push(...jinaResult.value);
+  else failedProviders += 1;
+  if (wikipediaResult.status === "fulfilled") sources.push(...wikipediaResult.value);
+  else failedProviders += 1;
+
+  if (rankResearchSources(question, sources).length === 0) {
+    try {
+      const papers = await crossrefSearch(question);
+      for (const paper of papers) {
+        const abstract = typeof paper.abstract === "string"
+          ? paper.abstract.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()
+          : "";
+        if (!abstract) continue;
+        sources.push({
+          source_id: paper.source_id,
+          source_type: paper.source_type,
+          title: paper.title,
+          excerpt: abstract,
+          url: paper.url,
+          published_at: paper.published_at
+        });
+      }
+    } catch {
+      failedProviders += 1;
+    }
+  }
+
+  const ranked = rankResearchSources(question, sources);
+  if (ranked.length === 0 && failedProviders > 0) throw new Error("research_sources_unavailable");
+  return ranked;
+}
+
+function extractiveResearchSynthesis(question: string, sources: ResearchSource[]): { synthesis: string; key_points: string[] } {
+  const terms = researchTerms(question);
+  const candidates = sources.flatMap((source, sourceIndex) => {
+    const excerpt = typeof source.excerpt === "string" ? source.excerpt.replace(/\s+/g, " ").trim() : "";
+    if (!excerpt) return [];
+    const sentences = excerpt.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g) ?? [excerpt];
+    return sentences.map((value, sentenceIndex) => {
+      const sentence = value.trim().replace(/^[-•\s]+/, "");
+      if (sentence.length < 24) return null;
+      const sentenceTerms = new Set(researchTerms(sentence));
+      const titleTerms = new Set(researchTerms(source.title));
+      const matches = terms.filter((term) => sentenceTerms.has(term)).length;
+      const titleMatches = terms.filter((term) => titleTerms.has(term)).length;
+      const relevance = terms.length ? matches / terms.length + titleMatches / (terms.length * 2) : 0;
+      return { sentence: sentence.slice(0, 420), sourceIndex, sentenceIndex, relevance };
+    }).filter((item): item is NonNullable<typeof item> => item !== null);
+  }).sort((a, b) => b.relevance - a.relevance || a.sourceIndex - b.sourceIndex || a.sentenceIndex - b.sentenceIndex);
+
+  const selected: typeof candidates = [];
+  const usedSources = new Set<number>();
+  const seenStatements = new Set<string>();
+  for (const candidate of candidates) {
+    const normalized = candidate.sentence.toLowerCase();
+    if (usedSources.has(candidate.sourceIndex) || seenStatements.has(normalized)) continue;
+    usedSources.add(candidate.sourceIndex);
+    seenStatements.add(normalized);
+    selected.push(candidate);
+    if (selected.length === 3) break;
+  }
+  const keyPoints = selected.map((item) => item.sentence);
+  return { synthesis: keyPoints.join(" ").slice(0, 1200), key_points: keyPoints };
+}
+
 function defaultContentModerationOptions(): ContentModerationOptions {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   return apiKey ? { classifyImpl: (text) => classifyWithOpenAiModeration(text, { apiKey }) } : {};
@@ -353,7 +491,7 @@ export function createIntentHandlers(
 
       if (evidence.length === 0) {
         try {
-          const search = options.searchImpl ?? wikipediaSearch;
+          const search = options.searchImpl ?? defaultResearchSynthesisSearch;
           evidence = await search(question) as never[];
         } catch {
           const unavailable = await researchSynthesis(question, { ...options, evidence: [] });
@@ -367,16 +505,8 @@ export function createIntentHandlers(
         }
       }
 
-      const synthesis = options.synthesizeImpl ?? (async (_question, sources) => {
-        const excerpts = sources.filter(source => typeof source.excerpt === "string" && source.excerpt.trim())
-          .slice(0, 4);
-        if (excerpts.length === 0) return { synthesis: "", key_points: [] };
-        const keyPoints = excerpts.map(source => `${source.title}: ${source.excerpt!.trim().slice(0, 320)}`);
-        return {
-          synthesis: `Available source excerpts: ${keyPoints.join(" ")}`.slice(0, 1600),
-          key_points: keyPoints
-        };
-      });
+      const synthesis = options.synthesizeImpl ?? (async (query, sources) =>
+        extractiveResearchSynthesis(query, sources as ResearchSource[]));
       const result = await researchSynthesis(question, {
         ...options,
         evidence: evidence as never,

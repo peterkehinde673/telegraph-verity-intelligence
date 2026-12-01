@@ -194,7 +194,11 @@ function adaptCanonicalResponse(
       answer: answerText,
       details: answer,
       ...sourceFields(response),
-      brief: canonicalBrief(answerText),
+      brief: canonicalBrief(
+        intent === "RESEARCH_SYNTHESIS_GENERAL" && Array.isArray(answer.key_points) && typeof answer.key_points[0] === "string"
+          ? answer.key_points[0]
+          : answerText
+      ),
       ...(typeof answer.query === "string" ? { query: answer.query } : {}),
       ...(typeof answer.question === "string" ? { query: answer.question } : {})
     };
