@@ -49,6 +49,9 @@ test("canonical evaluation intents are declared consistently while original mani
   }
 
   const candidate = await readFile("miner-integrate-candidate.yaml", "utf8");
-  const candidateExpected = [...new Set(Object.values(TELEGRAPH_CANONICAL_NAME))].sort();
+  const removedUntilSupported = new Set(["AI_TEXT_DETECTION_GENERAL", "MALWARE_DETECTION_HASH"]);
+  const candidateExpected = [...new Set(Object.values(TELEGRAPH_CANONICAL_NAME))]
+    .filter(intent => !removedUntilSupported.has(intent))
+    .sort();
   for (const list of manifestIntentLists(candidate)) assert.deepEqual([...list].sort(), candidateExpected);
 });
