@@ -672,11 +672,15 @@ function adaptCanonicalResponse(
   }
 
   if (intent === "EMAIL_SECURITY_GENERAL") {
-    if (response.verdict === "rejected") {
-      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The requested DNS record lookup could not be completed.");
-    }
-    const lookupOk = answer.lookup_ok === true;
-    return { ...response, answer: { lookup_ok: lookupOk }, details: answer, lookup_ok: lookupOk };
+    const rejected = response.verdict === "rejected";
+    const lookupOk = !rejected && answer.lookup_ok === true;
+    return {
+      ...response,
+      ...(rejected ? { verdict: "insufficient_evidence" as const, confidence: 0 } : {}),
+      answer: { lookup_ok: lookupOk },
+      details: answer,
+      lookup_ok: lookupOk
+    };
   }
 
   return response;
@@ -697,15 +701,33 @@ export function createIntentRouter(
       const handler = handlers[resolved.localIntent];
       if (!handler) return null;
 
-      if (resolved.canonicalIntent) {
-        const inputError = validateCanonicalInput(resolved.canonicalIntent, request.input);
-        if (inputError) throw new IntentRequestRejectedError(inputError);
+      const canonicalInputError = resolved.canonicalIntent
+        ? validateCanonicalInput(resolved.canonicalIntent, request.input)
+        : null;
+      if (canonicalInputError && resolved.canonicalIntent !== "EMAIL_SECURITY_GENERAL") {
+        throw new IntentRequestRejectedError(canonicalInputError);
       }
 
-      const input = resolved.canonicalIntent
-        ? canonicalInputToLocal(resolved.canonicalIntent, request.input)
-        : request.input;
-      const result = await handler(input);
+      let result: VerityResponse;
+      if (canonicalInputError && resolved.canonicalIntent === "EMAIL_SECURITY_GENERAL") {
+        // The canonical output is a single lookup_ok boolean. A missing or
+        // malformed request cannot establish a successful DNS lookup, so
+        // return a schema-valid false result instead of an HTTP 422.
+        result = {
+          intent: resolved.canonicalIntent,
+          verdict: "insufficient_evidence",
+          confidence: 0,
+          answer: { lookup_ok: false },
+          evidence: [],
+          uncertainty: [{ code: "invalid_dns_request", message: canonicalInputError }],
+          retrieved_at: new Date().toISOString()
+        };
+      } else {
+        const input = resolved.canonicalIntent
+          ? canonicalInputToLocal(resolved.canonicalIntent, request.input)
+          : request.input;
+        result = await handler(input);
+      }
       if (resolved.canonicalIntent) {
         const canonicalResult = adaptCanonicalResponse(resolved.canonicalIntent, result, request.input);
         canonicalResult.intent = resolved.canonicalIntent;
