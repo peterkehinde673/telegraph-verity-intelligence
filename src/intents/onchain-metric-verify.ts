@@ -1,6 +1,6 @@
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
-import { ethereumBalanceAtBlock, ethereumTransactionCountAtBlock, ethereumTransactionGasUsed, parseBlockNumber, type EthereumRpcOptions } from "../providers/ethereum-rpc.js";
+import { ethereumAccountMetricsAtBlock, ethereumBalanceAtBlock, ethereumTransactionCountAtBlock, ethereumTransactionGasUsed, parseBlockNumber, type EthereumRpcOptions } from "../providers/ethereum-rpc.js";
 
 const HASH_PATTERN = /^0x[a-fA-F0-9]{64}$/;
 const DECIMAL_PATTERN = /^(?:0|[1-9][0-9]{0,39})$/;
@@ -27,10 +27,11 @@ export interface OnchainMetricVerifyOptions extends Partial<EthereumRpcOptions> 
 export type OnchainChain = "ethereum" | "polygon" | "arbitrum";
 type OnchainMetric = "balance" | "tx_count";
 
-const ONCHAIN_CHAINS: Record<OnchainChain, { chainId: bigint; envVar: string; publicRpc: string }> = {
-  ethereum: { chainId: 1n, envVar: "ETHEREUM_RPC_URL", publicRpc: "https://ethereum-rpc.publicnode.com" },
-  polygon: { chainId: 137n, envVar: "POLYGON_RPC_URL", publicRpc: "https://polygon-bor-rpc.publicnode.com" },
-  arbitrum: { chainId: 42161n, envVar: "ARBITRUM_RPC_URL", publicRpc: "https://arbitrum-one-rpc.publicnode.com" }
+const ONCHAIN_RPC_TIMEOUT_MS = 2_500;
+const ONCHAIN_CHAINS: Record<OnchainChain, { chainId: bigint; envVar: string; publicRpc: string; fallbackRpc: string }> = {
+  ethereum: { chainId: 1n, envVar: "ETHEREUM_RPC_URL", publicRpc: "https://ethereum-rpc.publicnode.com", fallbackRpc: "https://public.1rpc.io/eth" },
+  polygon: { chainId: 137n, envVar: "POLYGON_RPC_URL", publicRpc: "https://polygon-bor-rpc.publicnode.com", fallbackRpc: "https://public.1rpc.io/matic" },
+  arbitrum: { chainId: 42161n, envVar: "ARBITRUM_RPC_URL", publicRpc: "https://arbitrum-one-rpc.publicnode.com", fallbackRpc: "https://public.1rpc.io/arb" }
 };
 
 function rpcUrlFor(chain: OnchainChain, options: OnchainMetricVerifyOptions): string {
@@ -38,6 +39,26 @@ function rpcUrlFor(chain: OnchainChain, options: OnchainMetricVerifyOptions): st
   if (explicit) return explicit;
   if (chain === "ethereum" && options.rpcUrl?.trim()) return options.rpcUrl.trim();
   return process.env[ONCHAIN_CHAINS[chain].envVar]?.trim() || ONCHAIN_CHAINS[chain].publicRpc;
+}
+
+function rpcUrlsFor(chain: OnchainChain, options: OnchainMetricVerifyOptions): string[] {
+  return [...new Set([
+    rpcUrlFor(chain, options),
+    ONCHAIN_CHAINS[chain].publicRpc,
+    ONCHAIN_CHAINS[chain].fallbackRpc
+  ])];
+}
+
+async function withRpcFallback<T>(urls: string[], lookup: (url: string) => Promise<T>): Promise<T> {
+  let lastError: unknown;
+  for (const url of urls) {
+    try {
+      return await lookup(url);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error("No on-chain RPC endpoint is configured.");
 }
 
 export async function onchainBalanceVerify(input: unknown, options: OnchainMetricVerifyOptions = {}): Promise<VerityResponse<Record<string, unknown>>> {
@@ -74,23 +95,44 @@ export async function onchainBalanceVerify(input: unknown, options: OnchainMetri
       uncertainty: [{ code: "invalid_onchain_request", message: "Provide a valid EVM address and a block number from 0 to 1000000000000." }], retrieved_at: retrievedAt };
   }
   try {
-    const rpcUrl = rpcUrlFor(chain, options);
+    const rpcUrls = rpcUrlsFor(chain, options);
+    const rpcOptions = {
+      expectedChainId: ONCHAIN_CHAINS[chain].chainId,
+      timeoutMs: ONCHAIN_RPC_TIMEOUT_MS,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {})
+    };
     if (metric === "tx_count") {
-      const result = options.lookupTransactionCountImpl
-        ? await options.lookupTransactionCountImpl(address, blockNumber, chain)
-        : await ethereumTransactionCountAtBlock(address, blockNumber, {
-            rpcUrl,
-            expectedChainId: ONCHAIN_CHAINS[chain].chainId,
-            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {})
-          });
-      const count = Number(result.transaction_count);
+      let balanceWei: string;
+      let countText: string;
+      let rpcHost: string;
+      if (!options.lookupTransactionCountImpl && !options.lookupChainBalanceImpl && !options.lookupBalanceImpl) {
+        const result = await withRpcFallback(rpcUrls, (rpcUrl) => ethereumAccountMetricsAtBlock(address, blockNumber, { ...rpcOptions, rpcUrl }));
+        balanceWei = result.balance_wei;
+        countText = result.transaction_count;
+        rpcHost = result.rpc_host;
+      } else {
+        const balanceLookup = options.lookupChainBalanceImpl
+          ? options.lookupChainBalanceImpl(address, blockNumber, chain)
+          : chain === "ethereum" && options.lookupBalanceImpl
+            ? options.lookupBalanceImpl(address, blockNumber)
+            : withRpcFallback(rpcUrls, (rpcUrl) => ethereumBalanceAtBlock(address, blockNumber, { ...rpcOptions, rpcUrl }));
+        const countLookup = options.lookupTransactionCountImpl
+          ? options.lookupTransactionCountImpl(address, blockNumber, chain)
+          : withRpcFallback(rpcUrls, (rpcUrl) => ethereumTransactionCountAtBlock(address, blockNumber, { ...rpcOptions, rpcUrl }));
+        const [balanceResult, countResult] = await Promise.all([balanceLookup, countLookup]);
+        balanceWei = balanceResult.balance_wei;
+        countText = countResult.transaction_count;
+        rpcHost = countResult.rpc_host;
+      }
+      const count = Number(countText);
       if (!Number.isSafeInteger(count) || count < 0 || count > 1_000_000_000_000) throw new Error("invalid_transaction_count");
-      const answer = { ...baseAnswer, address: result.address, block: result.block_number, tx_count: count };
+      const balanceGwei = Number((BigInt(balanceWei) / 1000n).toString()) / 1_000_000;
+      const answer = { ...baseAnswer, address, block: blockNumber.toString(10), balance_gwei: balanceGwei, tx_count: count };
       const evidence = normalizeEvidence({
-        source_id: `${chain}:tx-count:${result.address}:${result.block_number}`,
+        source_id: `${chain}:account-metrics:${address.toLowerCase()}:${blockNumber}`,
         source_type: "evm-json-rpc",
-        title: `${chain} account transaction count at block ${result.block_number}`,
-        excerpt: `${result.address} had transaction count ${count} on ${chain} at block ${result.block_number}. RPC node: ${result.rpc_host}.`,
+        title: `${chain} account balance and transaction count at block ${blockNumber}`,
+        excerpt: `${address.toLowerCase()} had ${balanceGwei} Gwei and transaction count ${count} on ${chain} at block ${blockNumber}. RPC node: ${rpcHost}.`,
         retrieved_at: retrievedAt
       });
       return { intent: "ONCHAIN_METRIC_VERIFY", verdict: "confirmed", confidence: 1, answer, evidence: [evidence],
@@ -101,11 +143,7 @@ export async function onchainBalanceVerify(input: unknown, options: OnchainMetri
       ? await options.lookupChainBalanceImpl(address, blockNumber, chain)
       : chain === "ethereum" && options.lookupBalanceImpl
         ? await options.lookupBalanceImpl(address, blockNumber)
-        : await ethereumBalanceAtBlock(address, blockNumber, {
-            rpcUrl,
-            expectedChainId: ONCHAIN_CHAINS[chain].chainId,
-            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {})
-          });
+        : await withRpcFallback(rpcUrls, (rpcUrl) => ethereumBalanceAtBlock(address, blockNumber, { ...rpcOptions, rpcUrl }));
     const balanceWei = BigInt(result.balance_wei);
     // The published contract expresses native-token balances in Gwei to six decimals.
     const balanceGwei = Number((balanceWei / 1000n).toString()) / 1_000_000;
