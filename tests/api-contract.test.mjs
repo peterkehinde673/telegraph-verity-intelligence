@@ -432,6 +432,23 @@ test("canonical email DNS lookup maps NOERROR and NXDOMAIN without hiding resolv
   assert.deepEqual(validateVerityResponse(failedLookup, "EMAIL_SECURITY_GENERAL"), []);
 });
 
+test("EMAIL_SECURITY_GENERAL returns a schema-valid false result for invalid DNS lookups", async () => {
+  const router = createIntentRouter(createIntentHandlers());
+  for (const input of [
+    { domain: "example..com", record_type: "MX" },
+    { domain: "example.com", record_type: "ANY" },
+    { domain: "example.com" },
+    { domain: "", record_type: "MX" }
+  ]) {
+    const result = await router.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input });
+    assert.equal(result.verdict, "insufficient_evidence");
+    assert.equal(result.answer.lookup_ok, false);
+    assert.equal(result.lookup_ok, false);
+    assert.equal(result.uncertainty[0]?.code, "invalid_dns_request");
+    assert.deepEqual(validateVerityResponse(result, "EMAIL_SECURITY_GENERAL"), []);
+  }
+});
+
 test("SLA abstains without uptime evidence and regression compares injected GitHub checks with a baseline", async () => {
   const headSha = "abcdef0123456789";
   const baselineSha = "1111111111111111";
