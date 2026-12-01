@@ -37,7 +37,7 @@ test("Fact Check excludes a false rating for a different claim returned by searc
     assert.equal(result.answer.verdict, "unverified");
     assert.equal(result.verdict, "insufficient_evidence");
     assert.deepEqual(result.evidence, []);
-    assert.match(result.answer.explanation, /No exact claim-text match/);
+    assert.match(result.answer.explanation, /No sufficiently matching claim text/);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.GOOGLE_FACT_CHECK_API_KEY;
