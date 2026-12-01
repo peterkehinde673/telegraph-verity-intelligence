@@ -14,6 +14,7 @@ export interface EthereumRpcOptions {
   rpcUrl: string;
   expectedChainId?: bigint;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -66,14 +67,18 @@ async function rpcCall(
   method: "eth_chainId" | "eth_getTransactionReceipt" | "eth_getBalance" | "eth_getTransactionCount",
   params: unknown[],
   id: number,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<unknown> {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > REQUEST_TIMEOUT_MS) {
+    throw new Error("Ethereum RPC timeout must be an integer between 1 and 10000 milliseconds.");
+  }
   const response = await fetchImpl(endpoint, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     redirect: "error",
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) throw new Error(`Ethereum RPC returned HTTP ${response.status}.`);
   const payload: unknown = await readJsonLimited(response);
@@ -99,9 +104,9 @@ export async function ethereumBalanceAtBlock(
   }
   const fetchImpl = options.fetchImpl ?? fetch;
   const expectedChainId = options.expectedChainId ?? 1n;
-  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl));
+  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl, options.timeoutMs));
   if (chainId !== expectedChainId) throw new Error("The configured RPC endpoint is not connected to the requested EVM network.");
-  const balance = quantity(await rpcCall(endpoint, "eth_getBalance", [address.toLowerCase(), `0x${blockNumber.toString(16)}`], 2, fetchImpl));
+  const balance = quantity(await rpcCall(endpoint, "eth_getBalance", [address.toLowerCase(), `0x${blockNumber.toString(16)}`], 2, fetchImpl, options.timeoutMs));
   if (balance === null) throw new Error("Ethereum RPC returned an invalid balance quantity.");
   return { address: address.toLowerCase(), block_number: blockNumber.toString(10), balance_wei: balance.toString(10), rpc_host: endpoint.hostname };
 }
@@ -122,15 +127,54 @@ export async function ethereumTransactionCountAtBlock(
   }
   const fetchImpl = options.fetchImpl ?? fetch;
   const expectedChainId = options.expectedChainId ?? 1n;
-  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl));
+  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl, options.timeoutMs));
   if (chainId !== expectedChainId) throw new Error("The configured RPC endpoint is not connected to the requested EVM network.");
-  const count = quantity(await rpcCall(endpoint, "eth_getTransactionCount", [address.toLowerCase(), `0x${blockNumber.toString(16)}`], 2, fetchImpl));
+  const count = quantity(await rpcCall(endpoint, "eth_getTransactionCount", [address.toLowerCase(), `0x${blockNumber.toString(16)}`], 2, fetchImpl, options.timeoutMs));
   if (count === null || count > 1_000_000_000_000n) {
     throw new Error("Ethereum RPC returned an invalid transaction count.");
   }
   return {
     address: address.toLowerCase(),
     block_number: blockNumber.toString(10),
+    transaction_count: count.toString(10),
+    rpc_host: endpoint.hostname
+  };
+}
+
+export async function ethereumAccountMetricsAtBlock(
+  address: string,
+  blockNumber: bigint,
+  options: EthereumRpcOptions
+): Promise<{ address: string; block_number: string; balance_wei: string; transaction_count: string; rpc_host: string }> {
+  if (!/^0x[a-fA-F0-9]{40}$/.test(address) || blockNumber < 0n || blockNumber > MAX_BLOCK_NUMBER) {
+    throw new Error("Ethereum account-metrics request contains an invalid address or block number.");
+  }
+  let endpoint: URL;
+  try { endpoint = new URL(options.rpcUrl); }
+  catch { throw new Error("Ethereum RPC endpoint is invalid."); }
+  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.hash) {
+    throw new Error("Ethereum RPC endpoint must be an HTTPS URL without embedded credentials or a fragment.");
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const expectedChainId = options.expectedChainId ?? 1n;
+  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl, options.timeoutMs));
+  if (chainId !== expectedChainId) throw new Error("The configured RPC endpoint is not connected to the requested EVM network.");
+
+  const account = address.toLowerCase();
+  const blockTag = `0x${blockNumber.toString(16)}`;
+  const [balanceValue, countValue] = await Promise.all([
+    rpcCall(endpoint, "eth_getBalance", [account, blockTag], 2, fetchImpl, options.timeoutMs),
+    rpcCall(endpoint, "eth_getTransactionCount", [account, blockTag], 3, fetchImpl, options.timeoutMs)
+  ]);
+  const balance = quantity(balanceValue);
+  const count = quantity(countValue);
+  if (balance === null || count === null || count > 1_000_000_000_000n) {
+    throw new Error("Ethereum RPC returned invalid account metrics.");
+  }
+  return {
+    address: account,
+    block_number: blockNumber.toString(10),
+    balance_wei: balance.toString(10),
     transaction_count: count.toString(10),
     rpc_host: endpoint.hostname
   };
@@ -152,10 +196,10 @@ export async function ethereumTransactionGasUsed(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl));
+  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl, options.timeoutMs));
   if (chainId !== 1n) throw new Error("The configured Ethereum RPC endpoint is not connected to Ethereum mainnet.");
 
-  const receipt = await rpcCall(endpoint, "eth_getTransactionReceipt", [transactionHash], 2, fetchImpl);
+  const receipt = await rpcCall(endpoint, "eth_getTransactionReceipt", [transactionHash], 2, fetchImpl, options.timeoutMs);
   if (receipt === null) return null;
   if (!isRecord(receipt) ||
       typeof receipt.transactionHash !== "string" || receipt.transactionHash.toLowerCase() !== transactionHash.toLowerCase() ||

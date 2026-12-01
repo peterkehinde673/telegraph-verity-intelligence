@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { onchainBalanceVerify, onchainMetricVerify } from "../dist/intents/onchain-metric-verify.js";
-import { ethereumBalanceAtBlock, ethereumTransactionCountAtBlock, ethereumTransactionGasUsed, parseBlockNumber } from "../dist/providers/ethereum-rpc.js";
+import { ethereumAccountMetricsAtBlock, ethereumBalanceAtBlock, ethereumTransactionCountAtBlock, ethereumTransactionGasUsed, parseBlockNumber } from "../dist/providers/ethereum-rpc.js";
 
 const hash = `0x${"a".repeat(64)}`;
 const blockHash = `0x${"b".repeat(64)}`;
@@ -211,16 +211,91 @@ test("canonical tx_count lookup reads the nonce at the requested block on Arbitr
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body);
       calls.push({ method: body.method, params: body.params });
-      return body.method === "eth_chainId" ? jsonResponse("0xa4b1", body.id) : jsonResponse("0x2a", body.id);
+      if (body.method === "eth_chainId") return jsonResponse("0xa4b1", body.id);
+      return body.method === "eth_getBalance" ? jsonResponse("0x3b9aca00", body.id) : jsonResponse("0x2a", body.id);
     }
   });
-  assert.deepEqual(calls.map(call => call.method), ["eth_chainId", "eth_getTransactionCount"]);
+  assert.deepEqual(calls.map(call => call.method), ["eth_chainId", "eth_getBalance", "eth_getTransactionCount"]);
   assert.deepEqual(calls[1].params, [address, "0x3db"]);
+  assert.deepEqual(calls[2].params, [address, "0x3db"]);
   assert.equal(result.verdict, "confirmed");
+  assert.equal(result.answer.balance_gwei, 1, "the canonical scored field is populated for every metric selection");
   assert.equal(result.answer.tx_count, 42);
   assert.equal(result.answer.chain, "arbitrum");
   assert.equal(result.answer.metric, "tx_count");
   assert.equal(result.evidence[0].source_type, "evm-json-rpc");
+});
+
+test("combined account lookup returns both scored balance and supporting transaction count", async () => {
+  const address = `0x${"e".repeat(40)}`;
+  const calls = [];
+  const result = await ethereumAccountMetricsAtBlock(address, 321n, {
+    rpcUrl: "https://rpc.example.test",
+    expectedChainId: 137n,
+    timeoutMs: 2_500,
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push(body);
+      if (body.method === "eth_chainId") return jsonResponse("0x89", body.id);
+      if (body.method === "eth_getBalance") return jsonResponse("0x77359400", body.id);
+      return jsonResponse("0x11", body.id);
+    }
+  });
+  assert.deepEqual(calls.map(call => call.method), ["eth_chainId", "eth_getBalance", "eth_getTransactionCount"]);
+  assert.ok(calls.slice(1).every(call => call.params[1] === "0x141"));
+  assert.equal(result.balance_wei, "2000000000");
+  assert.equal(result.transaction_count, "17");
+  assert.equal(result.rpc_host, "rpc.example.test");
+});
+
+test("balance lookup retries a failed configured RPC against the public fallback", async () => {
+  const address = `0x${"f".repeat(40)}`;
+  const calls = [];
+  const result = await onchainBalanceVerify({ address, block: 123 }, {
+    rpcUrl: "https://configured-rpc.example.test/key-redacted",
+    fetchImpl: async (url, options) => {
+      const host = new URL(String(url)).hostname;
+      const body = JSON.parse(options.body);
+      calls.push({ host, method: body.method });
+      if (host === "configured-rpc.example.test") throw new Error("provider unavailable");
+      return body.method === "eth_chainId" ? jsonResponse("0x1", body.id) : jsonResponse("0x3b9aca00", body.id);
+    }
+  });
+  assert.equal(result.verdict, "confirmed");
+  assert.equal(result.answer.balance_gwei, 1);
+  assert.equal(result.evidence[0].source_id, `ethereum:balance:${address}:${123}`);
+  assert.match(result.evidence[0].excerpt, /RPC node: ethereum-rpc\.publicnode\.com/);
+  assert.ok(calls.some(call => call.host === "ethereum-rpc.publicnode.com"));
+  assert.doesNotMatch(JSON.stringify(result), /key-redacted|configured-rpc/);
+});
+
+test("balance lookup reaches the second public RPC if the configured and primary public RPC fail", async () => {
+  const address = `0x${"2".repeat(40)}`;
+  const hosts = [];
+  const result = await onchainBalanceVerify({ address, block: 321, chain: "polygon" }, {
+    rpcUrls: { polygon: "https://configured-rpc.example.test" },
+    fetchImpl: async (url, options) => {
+      const host = new URL(String(url)).hostname;
+      const body = JSON.parse(options.body);
+      hosts.push(host);
+      if (host !== "public.1rpc.io") throw new Error("provider unavailable");
+      return body.method === "eth_chainId" ? jsonResponse("0x89", body.id) : jsonResponse("0x3b9aca00", body.id);
+    }
+  });
+  assert.equal(result.verdict, "confirmed");
+  assert.equal(result.answer.balance_gwei, 1);
+  assert.ok(hosts.includes("polygon-bor-rpc.publicnode.com"));
+  assert.ok(hosts.includes("public.1rpc.io"));
+  assert.match(result.evidence[0].excerpt, /RPC node: public\.1rpc\.io/);
+});
+
+test("on-chain RPC exhaustion returns unavailable evidence without fabricating a score value", async () => {
+  const result = await onchainBalanceVerify({ address: `0x${"1".repeat(40)}`, block: 123 }, {
+    fetchImpl: async () => { throw new Error("provider is unavailable"); }
+  });
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.answer.balance_gwei, null);
+  assert.deepEqual(result.evidence, []);
 });
 
 test("canonical on-chain handler rejects values outside the published chain and metric enums", async () => {
