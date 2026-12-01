@@ -12,6 +12,7 @@ export interface EthereumReceiptMetric {
 
 export interface EthereumRpcOptions {
   rpcUrl: string;
+  expectedChainId?: bigint;
   fetchImpl?: typeof fetch;
 }
 
@@ -62,7 +63,7 @@ export function parseBlockNumber(value: unknown): bigint | null {
 
 async function rpcCall(
   endpoint: URL,
-  method: "eth_chainId" | "eth_getTransactionReceipt" | "eth_getBalance",
+  method: "eth_chainId" | "eth_getTransactionReceipt" | "eth_getBalance" | "eth_getTransactionCount",
   params: unknown[],
   id: number,
   fetchImpl: typeof fetch
@@ -97,11 +98,42 @@ export async function ethereumBalanceAtBlock(
     throw new Error("Ethereum RPC endpoint must be an HTTPS URL without embedded credentials or a fragment.");
   }
   const fetchImpl = options.fetchImpl ?? fetch;
+  const expectedChainId = options.expectedChainId ?? 1n;
   const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl));
-  if (chainId !== 1n) throw new Error("The configured Ethereum RPC endpoint is not connected to Ethereum mainnet.");
+  if (chainId !== expectedChainId) throw new Error("The configured RPC endpoint is not connected to the requested EVM network.");
   const balance = quantity(await rpcCall(endpoint, "eth_getBalance", [address.toLowerCase(), `0x${blockNumber.toString(16)}`], 2, fetchImpl));
   if (balance === null) throw new Error("Ethereum RPC returned an invalid balance quantity.");
   return { address: address.toLowerCase(), block_number: blockNumber.toString(10), balance_wei: balance.toString(10), rpc_host: endpoint.hostname };
+}
+
+export async function ethereumTransactionCountAtBlock(
+  address: string,
+  blockNumber: bigint,
+  options: EthereumRpcOptions
+): Promise<{ address: string; block_number: string; transaction_count: string; rpc_host: string }> {
+  if (!/^0x[a-fA-F0-9]{40}$/.test(address) || blockNumber < 0n || blockNumber > MAX_BLOCK_NUMBER) {
+    throw new Error("Ethereum transaction-count request contains an invalid address or block number.");
+  }
+  let endpoint: URL;
+  try { endpoint = new URL(options.rpcUrl); }
+  catch { throw new Error("Ethereum RPC endpoint is invalid."); }
+  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.hash) {
+    throw new Error("Ethereum RPC endpoint must be an HTTPS URL without embedded credentials or a fragment.");
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const expectedChainId = options.expectedChainId ?? 1n;
+  const chainId = quantity(await rpcCall(endpoint, "eth_chainId", [], 1, fetchImpl));
+  if (chainId !== expectedChainId) throw new Error("The configured RPC endpoint is not connected to the requested EVM network.");
+  const count = quantity(await rpcCall(endpoint, "eth_getTransactionCount", [address.toLowerCase(), `0x${blockNumber.toString(16)}`], 2, fetchImpl));
+  if (count === null || count > 1_000_000_000_000n) {
+    throw new Error("Ethereum RPC returned an invalid transaction count.");
+  }
+  return {
+    address: address.toLowerCase(),
+    block_number: blockNumber.toString(10),
+    transaction_count: count.toString(10),
+    rpc_host: endpoint.hostname
+  };
 }
 
 export async function ethereumTransactionGasUsed(

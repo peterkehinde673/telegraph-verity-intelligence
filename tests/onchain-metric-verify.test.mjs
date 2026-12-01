@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { onchainMetricVerify } from "../dist/intents/onchain-metric-verify.js";
-import { ethereumBalanceAtBlock, ethereumTransactionGasUsed, parseBlockNumber } from "../dist/providers/ethereum-rpc.js";
+import { onchainBalanceVerify, onchainMetricVerify } from "../dist/intents/onchain-metric-verify.js";
+import { ethereumBalanceAtBlock, ethereumTransactionCountAtBlock, ethereumTransactionGasUsed, parseBlockNumber } from "../dist/providers/ethereum-rpc.js";
 
 const hash = `0x${"a".repeat(64)}`;
 const blockHash = `0x${"b".repeat(64)}`;
@@ -165,4 +165,84 @@ test("handler sanitizes RPC failures", async () => {
   const result = await onchainMetricVerify(request, { lookupImpl: async () => { throw new Error("secret endpoint token"); } });
   assert.equal(result.verdict, "insufficient_evidence");
   assert.doesNotMatch(JSON.stringify(result), /secret endpoint token/);
+});
+
+test("canonical balance lookup validates the requested chain and returns attributed native balance", async () => {
+  const address = `0x${"a".repeat(40)}`;
+  const calls = [];
+  const result = await onchainBalanceVerify({ address, block: 123, chain: "polygon", metric: "balance" }, {
+    rpcUrls: { polygon: "https://polygon-rpc.example.test" },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push({ host: new URL(String(url)).hostname, method: body.method, params: body.params });
+      return body.method === "eth_chainId" ? jsonResponse("0x89", body.id) : jsonResponse("0x499602d2", body.id);
+    }
+  });
+  assert.deepEqual(calls.map(call => call.method), ["eth_chainId", "eth_getBalance"]);
+  assert.deepEqual(calls[1].params, [address, "0x7b"]);
+  assert.equal(result.verdict, "confirmed");
+  assert.equal(result.answer.balance_gwei, 1.234567);
+  assert.equal(result.answer.chain, "polygon");
+  assert.equal(result.answer.metric, "balance");
+  assert.equal(result.evidence[0].source_type, "evm-json-rpc");
+  assert.match(result.evidence[0].excerpt, /polygon block 123/);
+});
+
+test("canonical defaults select Ethereum balance when chain and metric are omitted", async () => {
+  const address = `0x${"d".repeat(40)}`;
+  const result = await onchainBalanceVerify({ address, block: 123 }, {
+    rpcUrl: "https://ethereum-rpc.example.test",
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      return body.method === "eth_chainId" ? jsonResponse("0x1", body.id) : jsonResponse("0x3b9aca00", body.id);
+    }
+  });
+  assert.equal(result.verdict, "confirmed");
+  assert.equal(result.answer.chain, "ethereum");
+  assert.equal(result.answer.metric, "balance");
+  assert.equal(result.answer.balance_gwei, 1);
+});
+
+test("canonical tx_count lookup reads the nonce at the requested block on Arbitrum", async () => {
+  const address = `0x${"b".repeat(40)}`;
+  const calls = [];
+  const result = await onchainBalanceVerify({ address, block: "987", chain: "arbitrum", metric: "tx_count" }, {
+    rpcUrls: { arbitrum: "https://arbitrum-rpc.example.test" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push({ method: body.method, params: body.params });
+      return body.method === "eth_chainId" ? jsonResponse("0xa4b1", body.id) : jsonResponse("0x2a", body.id);
+    }
+  });
+  assert.deepEqual(calls.map(call => call.method), ["eth_chainId", "eth_getTransactionCount"]);
+  assert.deepEqual(calls[1].params, [address, "0x3db"]);
+  assert.equal(result.verdict, "confirmed");
+  assert.equal(result.answer.tx_count, 42);
+  assert.equal(result.answer.chain, "arbitrum");
+  assert.equal(result.answer.metric, "tx_count");
+  assert.equal(result.evidence[0].source_type, "evm-json-rpc");
+});
+
+test("canonical on-chain handler rejects values outside the published chain and metric enums", async () => {
+  const result = await onchainBalanceVerify({ address: `0x${"a".repeat(40)}`, block: 123, chain: "base", metric: "gas" });
+  assert.equal(result.verdict, "rejected");
+  assert.equal(result.uncertainty[0].code, "unsupported_chain_or_metric");
+});
+
+test("transaction-count RPC validates chain ID, block pinning, and quantity output", async () => {
+  const address = `0x${"c".repeat(40)}`;
+  const calls = [];
+  const result = await ethereumTransactionCountAtBlock(address, 456n, {
+    rpcUrl: "https://rpc.example.test",
+    expectedChainId: 42161n,
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push(body);
+      return body.method === "eth_chainId" ? jsonResponse("0xa4b1", body.id) : jsonResponse("0x2a", body.id);
+    }
+  });
+  assert.deepEqual(calls.map(call => call.method), ["eth_chainId", "eth_getTransactionCount"]);
+  assert.deepEqual(calls[1].params, [address, "0x1c8"]);
+  assert.equal(result.transaction_count, "42");
+  assert.equal(result.rpc_host, "rpc.example.test");
 });
