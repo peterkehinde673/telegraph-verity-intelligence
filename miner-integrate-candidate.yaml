@@ -71,11 +71,19 @@ endpoints:
           - name: address
             type: string
             intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
-            description: Ethereum address whose balance is queried at the requested block.
+            description: EVM address whose selected-chain metric is queried at the requested block; required for this intent.
           - name: block
             type: integer
             intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
-            description: Non-negative Ethereum mainnet block number at which to read the balance.
+            description: Block number on the selected chain at which to query the metric; required for this intent.
+          - name: chain
+            type: string
+            intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
+            description: Chain to query: ethereum, polygon, or arbitrum. Defaults to ethereum.
+          - name: metric
+            type: string
+            intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
+            description: Metric to query: balance or tx_count. Defaults to balance.
           - name: service
             type: string
             intents: [SLA_COMPLIANCE_GENERAL]
@@ -318,11 +326,22 @@ input_schema:
     address:
       type: string
       pattern: "^0x[0-9a-fA-F]{40}$"
-      description: ONCHAIN_METRIC_VERIFY_GENERAL Ethereum address.
+      description: ONCHAIN_METRIC_VERIFY_GENERAL EVM address.
     block:
       type: integer
       minimum: 0
-      description: ONCHAIN_METRIC_VERIFY_GENERAL Ethereum mainnet block.
+      maximum: 1000000000000
+      description: ONCHAIN_METRIC_VERIFY_GENERAL block number on the selected chain.
+    chain:
+      type: string
+      enum: [ethereum, polygon, arbitrum]
+      default: ethereum
+      description: ONCHAIN_METRIC_VERIFY_GENERAL chain. Defaults to ethereum.
+    metric:
+      type: string
+      enum: [balance, tx_count]
+      default: balance
+      description: ONCHAIN_METRIC_VERIFY_GENERAL metric. Defaults to balance.
     service:
       type: string
       description: SLA_COMPLIANCE_GENERAL service identifier.
@@ -523,9 +542,17 @@ output_schema:
       type: string
     block:
       type: string
-      description: Ethereum block number used for the pinned balance query.
+      description: Block number used for the selected-chain metric query.
     chain:
       type: string
+    metric:
+      type: string
+      description: ONCHAIN_METRIC_VERIFY_GENERAL metric queried at the requested block.
+    tx_count:
+      type: integer
+      minimum: 0
+      maximum: 1000000000000
+      description: Supporting account nonce at the requested block; the live contract marks this field as off-chain, while balance_gwei is the scored field.
     published:
       type: string
     references:
