@@ -9,7 +9,7 @@ if (!yaml.includes(expectedPlaceholder)) {
   throw new Error("Miner template must retain the verified-unused-ID placeholder; do not treat it as registration-ready.");
 }
 
-if (!yaml.includes("base_url: https://telegraph-verity-intelligence-api.onrender.com")) {
+if (!yaml.includes("base_url: https://telegraph-verity-intelligence-pjum.onrender.com")) {
   throw new Error("Expected live Render base_url is missing.");
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const baseUrl = process.argv[2] ?? "https://telegraph-verity-intelligence-api.onrender.com";
+const baseUrl = process.argv[2] ?? "https://telegraph-verity-intelligence-pjum.onrender.com";
 const expectedRuntimeIntents = Number(process.env.VERITY_EXPECTED_INTENT_COUNT ?? 39);
 
 if (!Number.isSafeInteger(expectedRuntimeIntents) || expectedRuntimeIntents < 1) {
@@ -9,16 +9,16 @@ if (!Number.isSafeInteger(expectedRuntimeIntents) || expectedRuntimeIntents < 1)
 
 async function get(path, parseJson = true) {
   let lastError;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 10; attempt++) {
     try {
       const response = await fetch(new URL(path, baseUrl), {
         method: "GET",
         headers: { accept: parseJson ? "application/json" : "application/yaml, text/plain" },
         signal: AbortSignal.timeout(15_000)
       });
-      if ([502, 503, 504].includes(response.status) && attempt < 3) {
+      if ([502, 503, 504].includes(response.status) && attempt < 10) {
         await response.arrayBuffer();
-        await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+        await new Promise(resolve => setTimeout(resolve, Math.min(attempt * 2000, 10_000)));
         continue;
       }
       if (!response.ok) throw new Error(`GET ${path} returned HTTP ${response.status}.`);
@@ -33,8 +33,8 @@ async function get(path, parseJson = true) {
       return { text, contentType: response.headers.get("content-type") ?? "" };
     } catch (error) {
       lastError = error;
-      if (attempt === 3) throw error;
-      await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+      if (attempt === 10) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min(attempt * 2000, 10_000)));
     }
   }
   throw lastError ?? new Error(`GET ${path} failed.`);
