@@ -79,11 +79,11 @@ endpoints:
           - name: chain
             type: string
             intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
-            description: Chain to query: ethereum, polygon, or arbitrum. Defaults to ethereum.
+            description: Supported chains are ethereum, polygon, and arbitrum; defaults to ethereum.
           - name: metric
             type: string
             intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
-            description: Metric to query: balance or tx_count. Defaults to balance.
+            description: Supported metrics are balance and tx_count; defaults to balance.
           - name: service
             type: string
             intents: [SLA_COMPLIANCE_GENERAL]
