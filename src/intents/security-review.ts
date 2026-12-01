@@ -1,5 +1,10 @@
 import type { VerityEvidence, VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
+import { lookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
+import { checkServerIdentity } from "node:tls";
 
 export interface SecurityReviewFinding {
   rule_id: string;
@@ -12,7 +17,7 @@ export interface SecurityReviewFinding {
 export interface SecurityReviewAnswer {
   findings: SecurityReviewFinding[];
   lines_reviewed: number;
-  scope: "static-security-heuristics" | "package-version-lookup" | "combined";
+  scope: "static-security-heuristics" | "package-version-lookup" | "site-header-snapshot" | "combined";
   dependency_scan_performed: boolean;
   package_lookup?: {
     status: "matched" | "no_matches" | "unavailable";
@@ -23,12 +28,29 @@ export interface SecurityReviewAnswer {
     source: "OSV";
     retrieved_at: string;
   };
+  site_lookup?: {
+    status: "observed" | "unavailable";
+    url: string;
+    http_status?: number;
+    tls_valid?: boolean;
+    content_type?: string;
+    retrieved_at: string;
+  };
 }
 
 export interface SecurityReviewOptions {
   now?: () => string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  siteProbe?: (url: string) => Promise<SecuritySiteObservation>;
+}
+
+export interface SecuritySiteObservation {
+  status: "observed" | "unavailable";
+  url: string;
+  http_status?: number;
+  tls_valid?: boolean;
+  headers?: Record<string, string>;
 }
 
 interface PackageVersionTarget {
@@ -46,6 +68,157 @@ interface OsvVulnerability {
 const OSV_QUERY_URL = "https://api.osv.dev/v1/query";
 const PACKAGE_VERSION_PATTERN = "v?\\d+(?:\\.\\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?";
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 } as const;
+
+function siteUrl(target: string): URL | null {
+  const value = target.trim();
+  if (!value || /\s/.test(value)) return null;
+  const candidate = /^https?:\/\//i.test(value)
+    ? value
+    : /^www\./i.test(value) || /^[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(value)
+      ? `https://${value}`
+      : "";
+  if (!candidate) return null;
+  try {
+    const url = new URL(candidate);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hash) return null;
+    if (isIP(url.hostname) !== 0 || !url.hostname.includes(".")) return null;
+    const expectedPort = url.protocol === "https:" ? "443" : "80";
+    if (url.port && url.port !== expectedPort) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function isPublicIpv4(address: string): boolean {
+  const octets = address.split(".").map(Number);
+  if (octets.length !== 4 || octets.some(value => !Number.isInteger(value) || value < 0 || value > 255)) return false;
+  const [a, b, c] = octets as [number, number, number, number];
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && (b === 0 || b === 88 || b === 168)) return false;
+  if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  return true;
+}
+
+async function probePublicSite(url: string, timeoutMs: number): Promise<SecuritySiteObservation> {
+  const parsed = siteUrl(url);
+  if (!parsed) return { status: "unavailable", url };
+
+  let dnsTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const records = await Promise.race([
+      lookup(parsed.hostname, { all: true, family: 4, verbatim: true }),
+      new Promise<never>((_, reject) => {
+        dnsTimer = setTimeout(() => reject(new Error("DNS lookup timed out")), timeoutMs);
+      })
+    ]);
+    if (!records.length || records.some(record => !isPublicIpv4(record.address))) {
+      return { status: "unavailable", url: parsed.toString() };
+    }
+    const address = records[0]?.address;
+    if (!address) return { status: "unavailable", url: parsed.toString() };
+
+    const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+    const requestOptions = {
+      hostname: address,
+      port,
+      path: `${parsed.pathname}${parsed.search}` || "/",
+      method: "GET",
+      headers: { host: parsed.host, range: "bytes=0-0", "user-agent": "Telegraph-Verity-Security-Review/1.0" },
+      ...(parsed.protocol === "https:"
+        ? {
+            servername: parsed.hostname,
+            checkServerIdentity: (_hostname: string, certificate: Parameters<typeof checkServerIdentity>[1]) =>
+              checkServerIdentity(parsed.hostname, certificate)
+          }
+        : {})
+    };
+
+    const response = await new Promise<{ status: number; headers: Record<string, string> }>((resolve, reject) => {
+      let settled = false;
+      const request = (parsed.protocol === "https:" ? httpsRequest : httpRequest)(requestOptions, incoming => {
+        const headers: Record<string, string> = {};
+        for (const name of ["content-security-policy", "strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy", "content-type", "server", "x-powered-by"]) {
+          const value = incoming.headers[name];
+          if (typeof value === "string") headers[name] = value.slice(0, 500);
+        }
+        settled = true;
+        incoming.destroy();
+        resolve({ status: incoming.statusCode ?? 0, headers });
+      });
+      const timer = setTimeout(() => request.destroy(new Error("Site request timed out")), timeoutMs);
+      request.once("error", error => {
+        clearTimeout(timer);
+        if (!settled) reject(error);
+      });
+      request.once("close", () => clearTimeout(timer));
+      request.end();
+    });
+    return {
+      status: "observed",
+      url: parsed.toString(),
+      http_status: response.status,
+      tls_valid: parsed.protocol === "https:",
+      headers: response.headers
+    };
+  } catch {
+    return { status: "unavailable", url: parsed.toString() };
+  } finally {
+    if (dnsTimer) clearTimeout(dnsTimer);
+  }
+}
+
+function siteFindings(observation: SecuritySiteObservation, retrievedAt: string): {
+  findings: SecurityReviewFinding[];
+  evidence: VerityEvidence[];
+} {
+  if (observation.status !== "observed") return { findings: [], evidence: [] };
+  const headers = observation.headers ?? {};
+  const findings: SecurityReviewFinding[] = [];
+  const add = (ruleId: string, severity: SecurityReviewFinding["severity"], message: string, recommendation: string) => {
+    findings.push({ rule_id: ruleId, severity, line: 0, message, recommendation });
+  };
+  if (!observation.url.startsWith("https://")) {
+    add("site-cleartext-http", "high", "The site was observed over HTTP without transport encryption.", "Serve the site over HTTPS and redirect HTTP requests to the HTTPS origin.");
+  } else {
+    if (!headers["strict-transport-security"]) {
+      add("site-missing-hsts", "medium", "The HTTPS response did not include a Strict-Transport-Security header.", "Consider a correctly scoped HSTS policy after confirming all subdomains support HTTPS.");
+    }
+  }
+  const htmlResponse = /^(?:text\/html|application\/xhtml\+xml)\b/i.test(headers["content-type"] ?? "");
+  if (htmlResponse && !headers["content-security-policy"]) {
+    add("site-missing-csp", "medium", "The HTML response did not include a Content-Security-Policy header.", "Review whether the site can deploy a restrictive Content-Security-Policy for its content.");
+  }
+  if (!/^nosniff\b/i.test(headers["x-content-type-options"] ?? "")) {
+    add("site-missing-nosniff", "low", "The response did not set X-Content-Type-Options: nosniff.", "Set X-Content-Type-Options to nosniff where compatible with the site.");
+  }
+  const cspHasFrameAncestors = /(?:^|;)\s*frame-ancestors\s+/i.test(headers["content-security-policy"] ?? "");
+  if (htmlResponse && !headers["x-frame-options"] && !cspHasFrameAncestors) {
+    add("site-missing-framing-control", "medium", "No X-Frame-Options or CSP frame-ancestors directive was observed for the HTML response.", "Set an appropriate framing policy to reduce clickjacking exposure.");
+  }
+  if (headers["x-powered-by"]) {
+    add("site-discloses-platform-header", "low", "The response exposes an X-Powered-By platform header.", "Remove the header if it is not needed; this is an information-disclosure observation, not proof of a vulnerability.");
+  }
+  const excerpt = `HTTP ${observation.http_status ?? "unknown"}; TLS ${observation.tls_valid ? "valid" : "not used"}; observed headers: ${Object.keys(headers).sort().join(", ") || "none of the checked headers"}.`;
+  const evidence = [normalizeEvidence({
+    source_id: `site-security-snapshot:${observation.url}`,
+    source_type: "site-security-header-snapshot",
+    title: `HTTP/TLS security-header snapshot for ${observation.url}`,
+    url: observation.url,
+    excerpt,
+    retrieved_at: retrievedAt,
+    metadata: {
+      http_status: observation.http_status ?? "unknown",
+      tls_valid: observation.tls_valid === undefined ? "unknown" : String(observation.tls_valid),
+      observed_headers: Object.keys(headers).sort().join(",")
+    }
+  })];
+  return { findings, evidence };
+}
 
 function parsePackageVersionTarget(target: string): PackageVersionTarget | null {
   const purl = target.match(/\bpkg:(npm|pypi|gem)\/((?:%40|@)[^/]+\/)?([^@/\s?#]+)@([^\s?#]+)/i);
@@ -239,6 +412,34 @@ const RULES: Array<{
     pattern: /\bconsole\.(?:log|debug|info)\s*\(/,
     message: "Debug output may expose internal details in production logs.",
     recommendation: "Use structured logging with appropriate redaction and log levels."
+  },
+  {
+    id: "solidity-tx-origin-authorization",
+    severity: "high",
+    pattern: /\btx\s*\.\s*origin\b/i,
+    message: "Solidity code references tx.origin; using it for authorization can expose users to phishing-style call-chain attacks.",
+    recommendation: "Use msg.sender for authorization and review the full call flow."
+  },
+  {
+    id: "solidity-delegatecall",
+    severity: "high",
+    pattern: /\bdelegatecall\s*\(/i,
+    message: "Solidity code uses delegatecall, which executes code in the caller's storage context.",
+    recommendation: "Verify the target is trusted and immutable, constrain callable entry points, and review storage-layout compatibility."
+  },
+  {
+    id: "solidity-selfdestruct",
+    severity: "high",
+    pattern: /\bselfdestruct\s*\(/i,
+    message: "Solidity code invokes selfdestruct; its effect and authorization should be reviewed against the target chain's current EVM rules.",
+    recommendation: "Remove it if unnecessary and verify strict access control and chain-specific behavior if retained."
+  },
+  {
+    id: "solidity-timestamp-dependence",
+    severity: "medium",
+    pattern: /\bblock\s*\.\s*timestamp\b/i,
+    message: "Solidity logic reads block.timestamp, which can be unsuitable as a precise or adversarially robust source of time.",
+    recommendation: "Review whether the operation tolerates timestamp variation and avoid using it as a high-value randomness source."
   }
 ];
 
@@ -256,8 +457,11 @@ export async function reviewSecurity(
   ].filter(Boolean).join("\n");
   const target = typeof value.target === "string" ? value.target.trim() : "";
   const packageTarget = target ? parsePackageVersionTarget(target) : null;
+  const parsedSite = target && !packageTarget ? siteUrl(target) : null;
+  const sourceTarget = target && !packageTarget && !parsedSite ? target : "";
+  const sourceText = source.trim() ? source : sourceTarget;
   const retrievedAt = options.now?.() ?? new Date().toISOString();
-  const lines = source.trim() ? source.split(/\r?\n/) : [];
+  const lines = sourceText.trim() ? sourceText.split(/\r?\n/) : [];
   const emptyAnswer: SecurityReviewAnswer = {
     findings: [],
     lines_reviewed: 0,
@@ -265,7 +469,7 @@ export async function reviewSecurity(
     dependency_scan_performed: false
   };
 
-  if (!source.trim() && !packageTarget) {
+  if (!sourceText.trim() && !packageTarget && !parsedSite) {
     return {
       intent: "SECURITY_REVIEW",
       verdict: "rejected",
@@ -301,6 +505,27 @@ export async function reviewSecurity(
   });
 
   const packageLookup = packageTarget ? await queryOsvPackage(packageTarget, options, retrievedAt) : undefined;
+  let siteLookup: SecurityReviewAnswer["site_lookup"];
+  let siteEvidence: VerityEvidence[] = [];
+  if (parsedSite) {
+    let observation: SecuritySiteObservation;
+    try {
+      observation = await (options.siteProbe ?? (url => probePublicSite(url, options.timeoutMs ?? 4_000)))(parsedSite.toString());
+    } catch {
+      observation = { status: "unavailable", url: parsedSite.toString() };
+    }
+    siteLookup = {
+      status: observation.status,
+      url: observation.url,
+      ...(observation.http_status !== undefined ? { http_status: observation.http_status } : {}),
+      ...(observation.tls_valid !== undefined ? { tls_valid: observation.tls_valid } : {}),
+      ...(observation.headers?.["content-type"] ? { content_type: observation.headers["content-type"].slice(0, 200) } : {}),
+      retrieved_at: retrievedAt
+    };
+    const observed = siteFindings(observation, retrievedAt);
+    findings.push(...observed.findings);
+    siteEvidence = observed.evidence;
+  }
   const lookupUncertain = packageLookup?.status === "unavailable";
   const dependencyVulnerabilitiesFound = (packageLookup?.advisory_count ?? 0) > 0;
   if (packageLookup?.status === "matched") {
@@ -321,25 +546,42 @@ export async function reviewSecurity(
     verdict: criticalOrHigh || packageLookup?.highest_severity === "critical" || packageLookup?.highest_severity === "high"
       ? "likely"
       : "uncertain",
-    confidence: lookupUncertain ? 0 : findings.length || dependencyVulnerabilitiesFound
+    confidence: lookupUncertain || siteLookup?.status === "unavailable" ? 0 : findings.length || dependencyVulnerabilitiesFound
       ? Math.min(0.92, 0.65 + (findings.length + (packageLookup?.advisory_count ?? 0)) * 0.04)
       : 0.55,
     answer: {
       findings,
       lines_reviewed: lines.length,
-      scope: packageLookup ? (source.trim() ? "combined" : "package-version-lookup") : "static-security-heuristics",
+      scope: siteLookup
+        ? (sourceText.trim() || packageLookup ? "combined" : "site-header-snapshot")
+        : packageLookup
+          ? (sourceText.trim() ? "combined" : "package-version-lookup")
+          : "static-security-heuristics",
       dependency_scan_performed: packageLookup?.status === "matched" || packageLookup?.status === "no_matches",
-      ...(packageLookup ? { package_lookup: packageLookup } : {})
+      ...(packageLookup ? { package_lookup: packageLookup } : {}),
+      ...(siteLookup ? { site_lookup: siteLookup } : {})
     },
-    evidence,
+    evidence: [...evidence, ...siteEvidence],
     uncertainty: [
-      ...(source.trim() ? [{
+      ...(sourceText.trim() ? [{
         code: "static_security_review_only",
         message: "This is a bounded static heuristic scan, not a full security audit. Findings require manual validation, and no findings do not prove the system is secure."
       }] : []),
-      ...(source.trim() && !packageLookup ? [{
+      ...(sourceText.trim() && !packageLookup ? [{
         code: "dependency_scan_not_performed",
         message: "Dependency vulnerability feeds were not queried because the request did not identify an exact package and version."
+      }] : []),
+      ...(siteLookup?.status === "observed" ? [{
+        code: "site_header_snapshot_scope",
+        message: "Only the public HTTP/TLS response and selected security headers were inspected. Redirects were not followed; repository source, authenticated pages, dependencies, and application behavior were not reviewed."
+      }] : []),
+      ...(siteLookup?.status === "unavailable" ? [{
+        code: "site_observation_unavailable",
+        message: "The public site observation could not be completed. The numeric vulnerability count is not a confirmed zero."
+      }] : []),
+      ...(siteLookup?.http_status && siteLookup.http_status >= 300 && siteLookup.http_status < 400 ? [{
+        code: "site_redirect_not_followed",
+        message: "The site returned a redirect; its destination was not requested or assessed."
       }] : []),
       ...(packageLookup?.status === "no_matches" ? [{
         code: "osv_no_matching_advisories",
