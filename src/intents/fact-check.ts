@@ -1,7 +1,7 @@
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
 
-export type FactCheckVerdict = "true" | "false" | "mixed" | "unverified";
+export type FactCheckVerdict = "true" | "mostly_true" | "mixed" | "misleading" | "mostly_false" | "false" | "unverified";
 
 export interface FactCheckAnswer {
   claim: string;
