@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IntentHandler } from "./api.js";
 import type { VerityIntent } from "./intents/catalogue.js";
-import { factCheck, type FactCheckOptions } from "./intents/fact-check.js";
+import { factCheck, type FactCheckOptions, type FactCheckVerdict } from "./intents/fact-check.js";
 import { researchQuery, type ResearchQueryOptions } from "./intents/research-query.js";
 import { researchSynthesis, type ResearchSynthesisOptions } from "./intents/research-synthesis.js";
 import { newsHeadlines, type NewsHeadlinesOptions } from "./intents/news-headlines.js";
@@ -78,38 +78,146 @@ export interface IntentProviderDependencies {
   DNS_RECORD_LOOKUP?: DnsLookupOptions;
 }
 
+const FACT_CHECK_CLAIM_STOPWORDS = new Set([
+  "a", "an", "the", "is", "are", "was", "were", "be", "been", "being", "do", "does", "did",
+  "has", "have", "had", "of", "to", "for", "in", "on", "at", "by", "with", "from", "as", "about",
+  "that", "this", "these", "those", "there", "here", "it", "they", "he", "she", "we", "you", "i",
+  "and", "but", "or", "because", "which", "who", "what", "when", "where", "why", "how", "than",
+  "then", "also", "after", "before", "during", "into", "onto", "over", "under", "between", "via"
+]);
+const FACT_CHECK_NEGATIONS = new Set(["not", "no", "never", "neither", "nor", "without", "cannot"]);
+
 function normalizeFactCheckClaim(value: string): string {
-  return value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return value.normalize("NFKC").toLowerCase()
+    .replace(/\bcan't\b/gu, "can not")
+    .replace(/\bwon't\b/gu, "will not")
+    .replace(/\b([\p{L}]+)n't\b/gu, "$1 not")
+    .replace(/\b([\p{L}]+)'re\b/gu, "$1 are")
+    .replace(/\b([\p{L}]+)'ve\b/gu, "$1 have")
+    .replace(/\b([\p{L}]+)'ll\b/gu, "$1 will")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function factCheckClaimTokens(value: string): string[] {
+  return normalizeFactCheckClaim(value).split(/\s+/u).filter((token) =>
+    token && (!FACT_CHECK_CLAIM_STOPWORDS.has(token) || FACT_CHECK_NEGATIONS.has(token))
+  );
+}
+
+function longestCommonSubsequenceLength(left: string[], right: string[]): number {
+  let previous = new Array<number>(right.length + 1).fill(0);
+  for (const leftToken of left) {
+    const current = new Array<number>(right.length + 1).fill(0);
+    for (let index = 1; index <= right.length; index += 1) {
+      current[index] = leftToken === right[index - 1]
+        ? (previous[index - 1] ?? 0) + 1
+        : Math.max(previous[index] ?? 0, current[index - 1] ?? 0);
+    }
+    previous = current;
+  }
+  return previous[right.length] ?? 0;
+}
+
+function factCheckClaimsMatch(requestClaim: string, resultClaim: string): boolean {
+  const requestNormalized = normalizeFactCheckClaim(requestClaim);
+  const resultNormalized = normalizeFactCheckClaim(resultClaim);
+  if (!requestNormalized || !resultNormalized) return false;
+  if (requestNormalized === resultNormalized) return true;
+
+  const requestTokens = factCheckClaimTokens(requestClaim);
+  const resultTokens = factCheckClaimTokens(resultClaim);
+  if (requestTokens.length < 3 || resultTokens.length < 3) return false;
+
+  const requestNegations = requestTokens.filter((token) => FACT_CHECK_NEGATIONS.has(token)).sort();
+  const resultNegations = resultTokens.filter((token) => FACT_CHECK_NEGATIONS.has(token)).sort();
+  if (requestNegations.join(" ") !== resultNegations.join(" ")) return false;
+
+  const requestNumbers = requestTokens.filter((token) => /\d/u.test(token)).sort();
+  const resultNumbers = resultTokens.filter((token) => /\d/u.test(token)).sort();
+  if (requestNumbers.join(" ") !== resultNumbers.join(" ")) return false;
+
+  const resultCounts = new Map<string, number>();
+  for (const token of resultTokens) resultCounts.set(token, (resultCounts.get(token) ?? 0) + 1);
+  let shared = 0;
+  for (const token of requestTokens) {
+    const count = resultCounts.get(token) ?? 0;
+    if (count > 0) {
+      shared += 1;
+      resultCounts.set(token, count - 1);
+    }
+  }
+  const requestCoverage = shared / requestTokens.length;
+  const resultCoverage = shared / resultTokens.length;
+  const orderedCoverage = longestCommonSubsequenceLength(requestTokens, resultTokens) / requestTokens.length;
+  return requestCoverage >= 0.8 && resultCoverage >= 0.65 && orderedCoverage >= 0.8;
+}
+
+function classifyFactCheckRating(rating: string): FactCheckVerdict {
+  const normalized = rating.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  if (!normalized) return "unverified";
+  if (/\b(?:mixed|half true|half false|partly true|partly false|partly correct|partly accurate|partially true|partially false|partially correct|partially accurate|somewhat true|not entirely true)\b/u.test(normalized)) return "mixed";
+  if (/\bmostly\s+(?:true|correct|accurate)\b/u.test(normalized)) return "mostly_true";
+  if (/\bmostly\s+(?:false|incorrect|inaccurate|wrong|not true)\b/u.test(normalized)) return "mostly_false";
+  if (/\b(?:misleading|out of context|missing context|needs context|lacks context)\b/u.test(normalized)) return "misleading";
+  if (/\b(?:unverified|unproven|unsubstantiated|no evidence|no proof|not enough evidence|not verified|not proven|cannot be verified)\b/u.test(normalized)) return "unverified";
+  if (/\b(?:not true|false|incorrect|inaccurate|wrong|fake|fabricated|debunked|pants on fire)\b/u.test(normalized)) return "false";
+  if (/\b(?:true|correct|accurate)\b/u.test(normalized)) return "true";
+  return "unverified";
+}
+
+function aggregateFactCheckRatings(ratings: string[]): FactCheckVerdict {
+  const classified = ratings.map(classifyFactCheckRating).filter((rating) => rating !== "unverified");
+  if (classified.length === 0) return "unverified";
+  if (classified.includes("mixed")) return "mixed";
+  const positive = classified.some((rating) => rating === "true" || rating === "mostly_true");
+  const negative = classified.some((rating) => rating === "false" || rating === "mostly_false");
+  const misleading = classified.includes("misleading");
+  if ((positive && negative) || (misleading && classified.length > 1)) return "mixed";
+  if (positive) return classified.includes("mostly_true") ? "mostly_true" : "true";
+  if (negative) return classified.includes("mostly_false") ? "mostly_false" : "false";
+  return "misleading";
 }
 
 async function googleFactCheckClaim(
   claim: string,
   apiKey: string
 ): ReturnType<NonNullable<FactCheckOptions["checkImpl"]>> {
-  const normalizedClaim = normalizeFactCheckClaim(claim);
   const results = await googleFactCheck(claim, apiKey);
   const matchingResults = results.filter((result) =>
-    typeof result.text === "string" && normalizeFactCheckClaim(result.text) === normalizedClaim
+    typeof result.text === "string" && factCheckClaimsMatch(claim, result.text)
   );
-  const reviews = matchingResults.flatMap((result) => result.claimReview ?? []);
-  const evidence = reviews.filter((review) => review.url).map((review) => ({
-    source_id: `google-fact-check:${review.url!}`,
-    source_type: "google-fact-check",
-    title: review.title ?? "Fact-check review",
-    ...(review.url ? { url: review.url } : {}),
-    ...(review.textualRating ? { excerpt: review.textualRating } : {}),
-    ...(review.reviewDate ? { published_at: review.reviewDate } : {})
-  }));
-  const ratings = [...new Set(reviews.map((review) => review.textualRating?.trim()).filter((rating): rating is string => Boolean(rating)))];
-  const normalizedRatings = ratings.map((rating) => rating.toLowerCase());
-  const falseLike = normalizedRatings.some((rating) => /false|incorrect|misleading|pants on fire/.test(rating));
-  const trueLike = normalizedRatings.some((rating) => /true|correct|accurate/.test(rating));
-  const verdict = falseLike && trueLike ? "mixed" : falseLike ? "false" : trueLike ? "true" : "unverified";
+  const reviews = matchingResults.flatMap((result) => (result.claimReview ?? []).map((review) => ({ result, review })));
+  const evidence: Array<{
+    source_id: string;
+    source_type: string;
+    title: string;
+    url: string;
+    excerpt?: string;
+    published_at?: string;
+  }> = [];
+  const evidenceUrls = new Set<string>();
+  for (const { result, review } of reviews) {
+    if (!review.url || evidenceUrls.has(review.url)) continue;
+    evidenceUrls.add(review.url);
+    const rating = review.textualRating?.trim();
+    const publisher = review.publisher?.name?.trim();
+    const excerptParts = [result.text?.trim().slice(0, 500), publisher, rating].filter((part): part is string => Boolean(part));
+    evidence.push({
+      source_id: `google-fact-check:${review.url}`,
+      source_type: "google-fact-check",
+      title: review.title ?? "Fact-check review",
+      url: review.url,
+      ...(excerptParts.length ? { excerpt: excerptParts.join(" — ") } : {}),
+      ...(review.reviewDate ? { published_at: review.reviewDate } : {})
+    });
+  }
+  const ratings = reviews.map(({ review }) => review.textualRating?.trim()).filter((rating): rating is string => Boolean(rating));
+  const verdict = aggregateFactCheckRatings(ratings);
   const explanation = matchingResults.length === 0
-    ? "No exact claim-text match was returned; related search results were excluded."
-    : ratings.length > 0
-      ? `Published fact-check ratings for the matching claim: ${ratings.join("; ")}.`
-      : "A matching claim was returned without a textual rating.";
+    ? "No sufficiently matching claim text was returned; related search results were excluded."
+    : verdict === "unverified"
+      ? "A matching claim was returned, but its published rating did not establish a supported verdict."
+      : `Published fact-check ratings for the matching claim: ${[...new Set(ratings)].join("; ")}.`;
 
   return { verdict, explanation, evidence };
 }

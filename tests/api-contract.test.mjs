@@ -915,3 +915,37 @@ test("Verity response contract accepts a canonical Telegraph intent name", () =>
   }, "RESEARCH_QUERY_GENERAL");
   assert.deepEqual(errors, []);
 });
+
+test("FACT_CHECK_GENERAL preserves every published verdict label in its response schema", async () => {
+  const verdicts = [
+    ["true", "True"],
+    ["mostly_true", "Mostly True"],
+    ["mixed", "Mixed"],
+    ["misleading", "Misleading"],
+    ["mostly_false", "Mostly False"],
+    ["false", "False"],
+    ["unverified", "Unverified"]
+  ];
+
+  for (const [internalVerdict, canonicalVerdict] of verdicts) {
+    const router = createIntentRouter(createIntentHandlers({
+      FACT_CHECK: {
+        checkImpl: async () => ({
+          verdict: internalVerdict,
+          explanation: "A test explanation backed by a published review.",
+          evidence: [{
+            source_id: "factcheck:test",
+            source_type: "fact-check-review",
+            title: "Published review",
+            url: "https://factcheck.example/review",
+            excerpt: "Test source rating."
+          }]
+        })
+      }
+    }));
+    const result = await router.dispatch({ intent: "FACT_CHECK_GENERAL", input: { claim: "A testable claim." } });
+
+    assert.equal(result.answer.verdict, canonicalVerdict);
+    assert.deepEqual(validateVerityResponse(result, "FACT_CHECK_GENERAL"), []);
+  }
+});

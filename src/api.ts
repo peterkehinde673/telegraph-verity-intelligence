@@ -73,6 +73,9 @@ function adaptCanonicalResponse(
     const localVerdict = typeof answer.verdict === "string" ? answer.verdict.toLowerCase() : "unverified";
     const claimVerdict = ({
       true: "True",
+      mostly_true: "Mostly True",
+      misleading: "Misleading",
+      mostly_false: "Mostly False",
       false: "False",
       mixed: "Mixed",
       unverified: "Unverified"
