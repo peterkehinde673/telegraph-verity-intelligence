@@ -163,7 +163,7 @@ endpoints:
           - name: patch
             type: string
             intents: [CODE_PATCH_VERIFY_GENERAL]
-            description: GitHub owner/repository at commit SHA, or public GitHub commit URL; reports available check runs.
+            description: GitHub owner/repository@commit-SHA, public commit URL, pull-request URL, or Actions run URL including /attempts/N or ?attempt=N. Reports recorded GitHub check runs and commit status contexts; does not execute arbitrary diff text.
           - name: input
             type: object
             intents: ["*"]
@@ -410,7 +410,7 @@ input_schema:
       description: REGRESSION_VERIFY_GENERAL GitHub commit, pull request, Actions run, or owner/repository@commit-SHA reference.
     patch:
       type: string
-      description: CODE_PATCH_VERIFY_GENERAL GitHub commit reference.
+      description: CODE_PATCH_VERIFY_GENERAL GitHub commit, pull request, or Actions run reference; the handler reports recorded CI evidence and does not execute arbitrary diff text.
 
 output_schema:
   type: object

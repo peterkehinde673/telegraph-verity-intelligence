@@ -129,7 +129,7 @@ export function canonicalInputToLocal(
     const referenceValue = embeddedUrl || value;
     const shorthand = referenceValue.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)@([a-fA-F0-9]{7,64})$/);
     const pullShorthand = referenceValue.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/);
-    const runShorthand = referenceValue.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?$/);
+    const runShorthand = referenceValue.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:\?attempt=([1-9]\d*))?$/);
     if (shorthand?.[1] && shorthand[2]) {
       return { repository: shorthand[1], commit_sha: shorthand[2] };
     }
@@ -140,7 +140,7 @@ export function canonicalInputToLocal(
       return {
         repository: runShorthand[1],
         run_id: runShorthand[2],
-        ...(runShorthand[3] ? { attempt_number: runShorthand[3] } : {}),
+        ...(runShorthand[3] || runShorthand[4] ? { attempt_number: runShorthand[3] ?? runShorthand[4] } : {}),
         patch_reference: value
       };
     }
@@ -165,7 +165,11 @@ export function canonicalInputToLocal(
         }
         if (segments[2] === "actions" && segments[3] === "runs" && /^[1-9]\d*$/.test(segments[4] ?? "")) {
           const attemptIndex = segments[5] === "attempts" ? 6 : -1;
-          const attempt = attemptIndex >= 0 ? segments[attemptIndex] : undefined;
+          const pathAttempt = attemptIndex >= 0 ? segments[attemptIndex] : undefined;
+          const queryAttempt = url.searchParams.get("attempt") ?? undefined;
+          if (queryAttempt && !/^[1-9]\d*$/.test(queryAttempt)) return { patch: value };
+          if (pathAttempt && queryAttempt && pathAttempt !== queryAttempt) return { patch: value };
+          const attempt = pathAttempt ?? queryAttempt;
           if (attemptIndex >= 0 && !/^[1-9]\d*$/.test(attempt ?? "")) return { patch: value };
           if (segments.length > (attemptIndex >= 0 ? 7 : 5)) return { patch: value };
           return {

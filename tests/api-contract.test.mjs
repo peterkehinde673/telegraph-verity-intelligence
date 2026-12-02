@@ -746,6 +746,29 @@ test("CODE_PATCH_VERIFY_GENERAL parses a repository commit reference and maps CI
   assert.deepEqual(result.answer, { conclusion: "success", passed: true, commit: "abcdef0123456789", pipeline: "https://github.com/owner/repo/actions/runs/1" });
 });
 
+test("CODE_PATCH_VERIFY_GENERAL maps legacy status evidence into the canonical scored fields", async () => {
+  const router = createIntentRouter({ CODE_PATCH_VERIFY: input => verifyCodePatch(input, {
+    fetchImpl: async url => String(url).endsWith("/status")
+      ? Response.json({ state: "success", statuses: [
+          { context: "ci/build", state: "success", target_url: "https://ci.example/build/7" }
+        ] })
+      : Response.json({ total_count: 0, check_runs: [] })
+  }) });
+
+  const result = await router.dispatch({
+    intent: "CODE_PATCH_VERIFY_GENERAL",
+    input: { patch: "owner/repo@abcdef0123456789" }
+  });
+
+  assert.deepEqual(result.answer, {
+    conclusion: "success",
+    passed: true,
+    commit: "abcdef0123456789",
+    pipeline: "https://ci.example/build/7"
+  });
+  assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
+});
+
 test("CODE_PATCH_VERIFY_GENERAL preserves a completed neutral check without marking it passed", async () => {
   const router = createIntentRouter({ CODE_PATCH_VERIFY: async () => ({
     intent: "CODE_PATCH_VERIFY", verdict: "insufficient_evidence", confidence: 0,
@@ -808,9 +831,13 @@ test("CODE_PATCH_VERIFY_GENERAL accepts pull request and GitHub Actions run refe
 
   await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "https://github.com/owner/project/pull/17" } });
   await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "Review run https://github.com/owner/project/actions/runs/123/attempts/2" } });
+  await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "https://github.com/owner/project/actions/runs/456?attempt=3" } });
+  await router.dispatch({ intent: "CODE_PATCH_VERIFY_GENERAL", input: { patch: "owner/project/actions/runs/789?attempt=4" } });
 
   assert.deepEqual(observed[0], { repository: "owner/project", pull_number: "17", patch_reference: "https://github.com/owner/project/pull/17" });
   assert.deepEqual(observed[1], { repository: "owner/project", run_id: "123", attempt_number: "2", patch_reference: "Review run https://github.com/owner/project/actions/runs/123/attempts/2" });
+  assert.deepEqual(observed[2], { repository: "owner/project", run_id: "456", attempt_number: "3", patch_reference: "https://github.com/owner/project/actions/runs/456?attempt=3" });
+  assert.deepEqual(observed[3], { repository: "owner/project", run_id: "789", attempt_number: "4", patch_reference: "owner/project/actions/runs/789?attempt=4" });
 });
 
 test("CODE_PATCH_VERIFY_GENERAL returns a schema-valid neutral result for unsupported patch text", async () => {
