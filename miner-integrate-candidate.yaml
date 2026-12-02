@@ -115,15 +115,15 @@ endpoints:
           - name: url
             type: string
             intents: [URL_SCAN_VERDICT, URL_SAFE_GENERAL]
-            description: HTTP(S) URL to check against the configured reputation feed. No-match is inconclusive, not proof of safety.
+            description: HTTP(S) URL to check against configured reputation feeds. Responses distinguish flagged, no_match, and unavailable; no_match does not establish safety.
           - name: domain
             type: string
             intents: [EMAIL_SECURITY_GENERAL]
-            description: Domain whose requested DNS record is looked up.
+            description: DNS owner name for the requested Email Security lookup. Use _dmarc.example.com for a DMARC TXT record or selector._domainkey.example.com for DKIM.
           - name: record_type
             type: string
             intents: [EMAIL_SECURITY_GENERAL, DNS_RECORD_LOOKUP_GENERAL]
-            description: DNS record type. Email security supports A, AAAA, CAA, CNAME, HTTPS, MX, NS, PTR, SOA, SRV, TLSA, and TXT; DNS record lookup accepts A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV, or PTR.
+            description: DNS type to query. Email Security supports A, AAAA, CAA, CNAME, HTTPS, MX, NAPTR, NS, PTR, SOA, SRV, TLSA, TXT, plus SPF, DMARC, and DKIM policy aliases queried through TXT. lookup_ok means resolution completed; record_exists reports whether the requested record was present. DNS Record Lookup accepts A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV, or PTR.
           - name: indicator
             type: string
             intents: [THREAT_INTELLIGENCE_INDICATOR]
@@ -366,13 +366,13 @@ input_schema:
     url:
       type: string
       format: uri
-      description: URL_SCAN_VERDICT or URL_SAFE_GENERAL target. A feed no-match is inconclusive.
+      description: URL_SCAN_VERDICT or URL_SAFE_GENERAL target. A feed no-match is reported separately and does not prove the URL is safe.
     domain:
       type: string
-      description: EMAIL_SECURITY_GENERAL DNS domain.
+      description: EMAIL_SECURITY_GENERAL DNS name or owner name, including _dmarc and selector._domainkey names.
     record_type:
       type: string
-      description: DNS record type for email-security or DNS-record lookup.
+      description: DNS record type; Email Security also accepts SPF, DMARC, and DKIM aliases that query TXT records.
     indicator:
       type: string
       description: THREAT_INTELLIGENCE_INDICATOR indicator.
@@ -534,6 +534,27 @@ output_schema:
     detections:
       type: integer
       minimum: 0
+    assessment:
+      type: string
+      enum: [flagged, no_match, unavailable, inconclusive, invalid_or_unsupported]
+      description: Scoped URL reputation outcome. no_match means no listing was returned by the queried feeds, not that the URL is safe.
+    checked_url:
+      type: string
+      format: uri
+    checked_at:
+      type: string
+      format: date-time
+    provider:
+      type: string
+    matches:
+      type: array
+      items:
+        type: object
+        properties:
+          threat_type: { type: string }
+          platform_type: { type: string }
+          threat_entry: { type: string }
+          source: { type: string }
     balance_gwei:
       type: number
       minimum: 0
@@ -582,10 +603,27 @@ output_schema:
       description: DNS_RECORD_LOOKUP_GENERAL result from a completed DNS lookup.
     lookup_ok:
       type: boolean
-      description: EMAIL_SECURITY_GENERAL DNS lookup result.
+      description: EMAIL_SECURITY_GENERAL is true when the DNS query completed, including NXDOMAIN or NOERROR/NODATA; false indicates the lookup could not be completed reliably.
+    record_exists:
+      type: boolean
+      description: Whether the requested DNS record or SPF, DMARC, or DKIM policy record was present. This is separate from lookup_ok.
+    dns_status:
+      type: string
+      enum: [answer, no_data, nxdomain, unavailable, invalid_request]
+    dns_type:
+      type: string
+      description: Actual DNS RR type queried; SPF, DMARC, and DKIM aliases are queried as TXT.
+    record_type:
+      type: string
+      description: Requested DNS RR type or Email Security policy alias.
+    records:
+      type: array
+      items:
+        type: [string, object, array]
+      description: Returned DNS record values for the requested RR type or policy alias.
     safe:
       type: boolean
-      description: URL_SCAN_VERDICT result based on the configured Google Safe Browsing feed; a no-match is scoped to that feed.
+      description: Conservative URL_SCAN_VERDICT or URL_SAFE_GENERAL status. false means the URL is not verified safe; assessment distinguishes a feed match, no-match, or unavailable result.
     cvss_score:
       type: number
       minimum: 0

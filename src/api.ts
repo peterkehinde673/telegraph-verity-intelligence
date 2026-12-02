@@ -598,12 +598,33 @@ function adaptCanonicalResponse(
   }
 
   if (intent === "URL_SCAN_VERDICT") {
-    if (response.verdict === "rejected") {
-      throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "A URL threat reputation result is unavailable.");
-    }
     const matches = rows(answer.matches);
-    const url = typeof answer.normalized_url === "string" ? answer.normalized_url : "";
+    const requestedUrl = asRecord(canonicalInput)?.url;
+    const url = typeof answer.normalized_url === "string"
+      ? answer.normalized_url
+      : typeof requestedUrl === "string" ? requestedUrl : "";
     const provider = typeof answer.provider === "string" ? answer.provider : "checked reputation feeds";
+    if (response.verdict === "rejected") {
+      const message = response.uncertainty[0]?.message ?? "The requested URL could not be checked by the configured reputation feeds.";
+      return {
+        ...response,
+        verdict: "insufficient_evidence",
+        confidence: 0,
+        answer: {
+          safe: false,
+          assessment: "invalid_or_unsupported",
+          checked_url: url,
+          provider,
+          matches,
+          detections: 0,
+          checked_at: response.retrieved_at,
+          summary: "No URL reputation determination was completed. The URL is not verified safe."
+        },
+        details: { provider, checked_url: url, matches, assessment: "invalid_or_unsupported" },
+        uncertainty: [{ code: "url_reputation_input_invalid", message }],
+        safe: false
+      };
+    }
     if (response.verdict === "not_found" && matches.length === 0) {
       const message = `No match in the queried lists at retrieval time (${provider}). This is not proof that the URL is safe or harmless.`;
       return {
@@ -611,19 +632,24 @@ function adaptCanonicalResponse(
         verdict: "uncertain",
         confidence: 0,
         answer: {
-          safe: true,
+          safe: false,
           assessment: "no_match",
-          summary: `No match was found in the checked URL reputation feeds (${provider}) at retrieval time. This does not guarantee that the URL is safe.`
+          checked_url: url,
+          provider,
+          matches,
+          detections: 0,
+          checked_at: response.retrieved_at,
+          summary: `No match was found in the checked URL reputation feeds (${provider}) at retrieval time. The URL is not verified safe.`
         },
         details: {
           provider,
           checked_url: url,
           matches,
           assessment: "no_match_on_checked_lists",
-          scope: `No match in the checked feeds (${provider}) at retrieval time; not a guarantee of safety.`
+          scope: `No match in the checked feeds (${provider}) at retrieval time; no safety guarantee is made.`
         },
         uncertainty: [{ code: "feed_non_match_not_a_guarantee", message }],
-        safe: true
+        safe: false
       };
     }
     if (response.verdict === "insufficient_evidence" || matches.length === 0) {
@@ -633,22 +659,36 @@ function adaptCanonicalResponse(
         verdict: "insufficient_evidence",
         confidence: 0,
         answer: {
-          url,
+          safe: false,
+          checked_url: url,
+          provider,
+          matches,
           assessment: unavailable ? "unavailable" : "inconclusive",
-          detections: 0,
+          detections: matches.length,
+          checked_at: response.retrieved_at,
           summary: unavailable
             ? "The configured URL reputation feeds did not return a usable result."
-            : `No match was found in the checked feeds (${provider}). The result is inconclusive and does not establish that the URL is safe.`
+            : `No match was found in the checked feeds (${provider}). The URL is not verified safe.`
         },
-        details: { provider, checked_url: url, matches, scope: "A no-match is not a guarantee of harmlessness." },
+        details: { provider, checked_url: url, matches, assessment: unavailable ? "unavailable" : "inconclusive", scope: "A no-match is not a guarantee of harmlessness." },
         uncertainty: response.uncertainty.length
           ? response.uncertainty
-          : [{ code: "feed_non_match_inconclusive", message: "No match was returned by the queried feed; this does not establish that the URL is safe." }]
+          : [{ code: "feed_non_match_inconclusive", message: "No match was returned by the queried feed; this does not establish that the URL is safe." }],
+        safe: false
       };
     }
     return {
       ...response,
-      answer: { safe: false },
+      answer: {
+        safe: false,
+        assessment: "flagged",
+        checked_url: url,
+        provider,
+        matches,
+        detections: matches.length,
+        checked_at: response.retrieved_at,
+        summary: `A threat match was returned by the checked URL reputation feeds (${provider}).`
+      },
       details: { provider, checked_url: url, matches, scope: "A positive feed match is evidence of a threat; a no-match is inconclusive." },
       safe: false
     };
@@ -698,13 +738,17 @@ function adaptCanonicalResponse(
 
   if (intent === "EMAIL_SECURITY_GENERAL") {
     const rejected = response.verdict === "rejected";
+    const hasLookupResult = typeof answer.lookup_ok === "boolean";
     const lookupOk = !rejected && answer.lookup_ok === true;
+    const canonicalAnswer = hasLookupResult
+      ? { ...answer, lookup_ok: lookupOk }
+      : answer;
     return {
       ...response,
       ...(rejected ? { verdict: "insufficient_evidence" as const, confidence: 0 } : {}),
-      answer: { lookup_ok: lookupOk },
+      answer: canonicalAnswer,
       details: answer,
-      lookup_ok: lookupOk
+      ...(hasLookupResult ? { lookup_ok: lookupOk } : {})
     };
   }
 
