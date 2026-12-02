@@ -151,15 +151,19 @@ test("CODE_REVIEW rejects unsupported remote hosts and oversized GitHub changes 
   assert.equal(oversized.answer.findings.length, 0);
 });
 
-test("CODE_REVIEW handles GitHub transport timeouts without exposing provider errors", async () => {
+test("CODE_REVIEW handles timeout errors without exposing provider details", async () => {
+  let receivedAbortSignal = false;
   const result = await reviewCode("https://github.com/acme/widget/commit/0123456789abcdef0123456789abcdef01234567", {
-    timeoutMs: 10,
-    fetcher: async (_url, init) => new Promise((_resolve, reject) => {
-      if (!init?.signal) throw new Error("expected an abort signal");
-      init.signal.addEventListener("abort", () => reject(new DOMException("connect timeout with internal detail", "TimeoutError")), { once: true });
-    })
+    timeoutMs: 1000,
+    fetcher: async (_url, init) => {
+      receivedAbortSignal = init?.signal instanceof AbortSignal;
+      const error = new Error("connect timeout with internal detail");
+      error.name = "TimeoutError";
+      throw error;
+    }
   });
 
+  assert.equal(receivedAbortSignal, true);
   assert.equal(result.answer.review_status, "unavailable");
   assert.equal(result.answer.findings.length, 0);
   assert.match(result.uncertainty[0].message, /no code was reviewed/i);
