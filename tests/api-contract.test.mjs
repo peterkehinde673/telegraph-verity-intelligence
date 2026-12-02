@@ -993,6 +993,40 @@ test("canonical code review maps static findings without claiming approval on a 
   assert.deepEqual(validateVerityResponse(noMatches, "CODE_REVIEW_GENERAL"), []);
 });
 
+test("canonical code review fetches public GitHub changes and reports unavailable links honestly", async () => {
+  const patch = [
+    "diff --git a/app.js b/app.js",
+    "--- a/app.js",
+    "+++ b/app.js",
+    "@@ -1 +1 @@",
+    "-const value = 1;",
+    "+eval(userInput);"
+  ].join("\n");
+  const router = createIntentRouter(createIntentHandlers({
+    CODE_REVIEW: { fetcher: async () => new Response(patch, { status: 200 }) }
+  }));
+  const reviewed = await router.dispatch({
+    intent: "CODE_REVIEW_GENERAL",
+    input: { code: "https://github.com/acme/widget/pull/17" }
+  });
+  assert.equal(reviewed.answer.verdict, "Request changes");
+  assert.equal(reviewed.findings[0].rule_id, "dynamic-code-execution");
+  assert.deepEqual(validateVerityResponse(reviewed, "CODE_REVIEW_GENERAL"), []);
+
+  const unavailableRouter = createIntentRouter(createIntentHandlers({
+    CODE_REVIEW: { fetcher: async () => { throw new Error("network failure with private details"); } }
+  }));
+  const unavailable = await unavailableRouter.dispatch({
+    intent: "CODE_REVIEW_GENERAL",
+    input: { code: "https://github.com/acme/widget/pull/18" }
+  });
+  assert.equal(unavailable.answer.verdict, "Comment");
+  assert.deepEqual(unavailable.findings, []);
+  assert.match(unavailable.summary, /could not be retrieved or reviewed/i);
+  assert.doesNotMatch(unavailable.summary, /private details/i);
+  assert.deepEqual(validateVerityResponse(unavailable, "CODE_REVIEW_GENERAL"), []);
+});
+
 test("canonical security review limits target input to source text and labels heuristic findings", async () => {
   const router = createIntentRouter({
     SECURITY_REVIEW: input => reviewSecurity(input, {

@@ -99,8 +99,11 @@ function adaptCanonicalResponse(
     const decision = findings.some((finding) => finding.severity === "high" || finding.severity === "medium")
       ? "Request changes"
       : "Comment";
-    const summary = findings.length === 0
-      ? "No configured static heuristic matched. This is not an approval or proof that the code is safe."
+    const reviewStatus = answer.review_status === "unavailable";
+    const summary = reviewStatus
+      ? "The supplied source could not be retrieved or reviewed. No findings were produced; this is not an approval."
+      : findings.length === 0
+        ? "No configured static heuristic matched the reviewed source. This is not an approval or proof that the code is safe."
       : `Static heuristic review found ${findings.length} potential issue(s). Review each finding in context; this is not a full semantic or security audit.`;
     return {
       ...response,
