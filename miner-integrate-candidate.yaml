@@ -143,7 +143,7 @@ endpoints:
           - name: code
             type: string
             intents: [CODE_REVIEW_GENERAL]
-            description: Source code or diff to review with the local static rules.
+            description: Inline source code or a unified diff, or a public GitHub pull request or commit URL. Reviews added diff lines with bounded local static heuristics; inaccessible links are reported as unreviewed.
           - name: ip_address
             type: string
             intents: [THREAT_IP_REPUTATION_GENERAL]
@@ -387,7 +387,7 @@ input_schema:
       description: DNS_RECORD_LOOKUP_GENERAL name.
     code:
       type: string
-      description: CODE_REVIEW_GENERAL source code or diff.
+      description: CODE_REVIEW_GENERAL inline source, unified diff, or public GitHub pull request or commit URL.
     ip_address:
       type: string
       description: THREAT_IP_REPUTATION_GENERAL IPv4 or IPv6 address.

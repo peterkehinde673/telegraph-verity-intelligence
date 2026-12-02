@@ -27,7 +27,7 @@ import { detectMalware, type MalwareDetectionOptions } from "./intents/malware-d
 import { lookupCve, type CveLookupOptions } from "./intents/cve-lookup.js";
 import { verifySsl, type SslVerificationOptions } from "./intents/ssl-verification.js";
 import { lookupDnsRecord, type DnsLookupOptions } from "./intents/dns-record-lookup.js";
-import { reviewCode } from "./intents/code-review.js";
+import { reviewCode, type CodeReviewOptions } from "./intents/code-review.js";
 import { checkUrlSafe, type UrlSafeOptions } from "./intents/url-safe.js";
 import { checkThreatIpReputation } from "./intents/threat-ip-reputation.js";
 import { lookupThreatIntelligence } from "./intents/threat-intelligence.js";
@@ -76,6 +76,7 @@ export interface IntentProviderDependencies {
   CVE_LOOKUP?: CveLookupOptions;
   SSL_VERIFICATION?: SslVerificationOptions;
   DNS_RECORD_LOOKUP?: DnsLookupOptions;
+  CODE_REVIEW?: CodeReviewOptions;
 }
 
 const FACT_CHECK_CLAIM_STOPWORDS = new Set([
@@ -602,7 +603,8 @@ export function createIntentHandlers(
     VULNERABILITY_TRIAGE: handler(async (input) => triageVulnerabilities(input)),
     VULNERABILITY_TRIAGE_GENERAL: handler((input) => vulnerabilityTriageGeneral(input, providers.CVE_LOOKUP)),
     CODE_REVIEW: handler((input) => reviewCode(
-      stringInput(input, "code") || stringInput(input, "source_code") || stringInput(input, "diff")
+      stringInput(input, "code") || stringInput(input, "source_code") || stringInput(input, "diff"),
+      providers.CODE_REVIEW
     )),
     DNS_RECORD_LOOKUP: handler((input) => {
       const value = objectInput(input);

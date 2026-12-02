@@ -13,12 +13,24 @@ export interface CodeReviewAnswer {
   findings: CodeReviewFinding[];
   files_or_snippets_reviewed: number;
   lines_reviewed: number;
+  review_status: "completed" | "unavailable";
+  source_kind: "inline" | "diff" | "github_pull_request" | "github_commit" | "unavailable";
   scope: "static-heuristics";
 }
 
 export interface CodeReviewOptions {
   now?: () => string;
+  fetcher?: typeof fetch;
+  timeoutMs?: number;
+  maxSourceBytes?: number;
 }
+
+type ReviewLine = { text: string; line: number; file?: string };
+type GithubTarget = { kind: "github_pull_request" | "github_commit"; apiUrl: string; accept: string };
+
+const MAX_SOURCE_BYTES = 512_000;
+const DEFAULT_TIMEOUT_MS = 7_000;
+const SEVERITY_ORDER: Record<CodeReviewFinding["severity"], number> = { high: 0, medium: 1, low: 2 };
 
 const RULES: Array<{
   id: string;
@@ -30,7 +42,7 @@ const RULES: Array<{
   {
     id: "possible-hardcoded-secret",
     severity: "high",
-    pattern: /(?:api[_-]?key|secret|password|access[_-]?token)\s*[:=]\s*["'`][^"'`]{8,}["'`]/i,
+    pattern: /(?:api[_-]?key|secret(?:[_-]?(?:key|access[_-]?key))?|password|access[_-]?token|client[_-]?secret|private[_-]?key|authorization)\s*[:=]\s*["'`][^"'`]{8,}["'`]/i,
     message: "Possible hard-coded credential or secret.",
     recommendation: "Move secrets to a secret manager or environment variable and rotate any exposed credential."
   },
@@ -44,9 +56,44 @@ const RULES: Array<{
   {
     id: "sql-string-concatenation",
     severity: "high",
-    pattern: /(?:SELECT|INSERT|UPDATE|DELETE)\b.*(?:\+\s*[a-z_$]|\$\{)/i,
+    pattern: /(?:SELECT|INSERT|UPDATE|DELETE|WHERE)\b[^;]*(?:\$\{|\+\s*[a-z_$]|\bformat\s*\()/i,
     message: "Possible SQL statement built with string interpolation or concatenation.",
     recommendation: "Use parameterized queries and bind user-supplied values separately."
+  },
+  {
+    id: "shell-command-interpolation",
+    severity: "high",
+    pattern: /\b(?:exec|execSync|execFile|spawn|system)\s*\([^\n]*(?:\$\{|\+\s*[a-z_$]|request\.(?:body|query|params))/i,
+    message: "A shell or process invocation may include dynamically supplied input.",
+    recommendation: "Avoid shell command construction; use a fixed executable with validated argument arrays and strict allow-lists."
+  },
+  {
+    id: "dom-html-injection",
+    severity: "high",
+    pattern: /\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(/,
+    message: "HTML is inserted through a DOM sink that can enable cross-site scripting when content is untrusted.",
+    recommendation: "Use textContent or a vetted HTML sanitizer, and do not pass untrusted content to HTML sinks."
+  },
+  {
+    id: "tls-verification-disabled",
+    severity: "high",
+    pattern: /\brejectUnauthorized\s*:\s*false\b|\bverify\s*=\s*false\b/i,
+    message: "TLS certificate verification appears to be disabled.",
+    recommendation: "Keep certificate verification enabled and configure the trusted CA chain correctly."
+  },
+  {
+    id: "weak-random-for-secret",
+    severity: "medium",
+    pattern: /(?:token|secret|password|nonce|api[_-]?key)\s*[:=][^\n]*\bMath\.random\s*\(/i,
+    message: "A security-sensitive value may be generated with a non-cryptographic random source.",
+    recommendation: "Use a cryptographically secure random number generator for tokens, secrets, and nonces."
+  },
+  {
+    id: "unsafe-yaml-load",
+    severity: "high",
+    pattern: /\byaml\.load\s*\(/i,
+    message: "YAML is loaded with a potentially unsafe deserialization API.",
+    recommendation: "Use the parser's safe-loading API or explicitly restrict supported tags and types."
   },
   {
     id: "debug-output",
@@ -71,64 +118,228 @@ const RULES: Array<{
   }
 ];
 
+function isUrlLike(value: string): boolean {
+  return /^https?:\/\//i.test(value) || /^(?:www\.)?github\.com\//i.test(value);
+}
+
+function parseGithubTarget(value: string): GithubTarget | undefined {
+  let url: URL;
+  try {
+    url = new URL(/^(?:www\.)?github\.com\//i.test(value) ? `https://${value}` : value);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com" || url.port || url.username || url.password) return undefined;
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length < 4 || !/^[\w.-]+$/.test(parts[0]!) || !/^[\w.-]+$/.test(parts[1]!)) return undefined;
+  const owner = parts[0]!;
+  const repo = parts[1]!.replace(/\.git$/i, "");
+  if (!repo || url.search || url.hash) return undefined;
+  if (parts[2] === "pull" && parts.length === 4 && /^\d+$/.test(parts[3]!)) {
+    return {
+      kind: "github_pull_request",
+      apiUrl: `https://api.github.com/repos/${owner}/${repo}/pulls/${parts[3]}`,
+      accept: "application/vnd.github.diff"
+    };
+  }
+  if (parts[2] === "commit" && parts.length === 4 && /^[0-9a-f]{7,40}$/i.test(parts[3]!)) {
+    return {
+      kind: "github_commit",
+      apiUrl: `https://api.github.com/repos/${owner}/${repo}/commits/${parts[3]}`,
+      accept: "application/vnd.github.patch"
+    };
+  }
+  return undefined;
+}
+
+async function readBoundedBody(response: Response, maxBytes: number): Promise<string | undefined> {
+  const advertisedLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(advertisedLength) && advertisedLength > maxBytes) return undefined;
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const joined = new Uint8Array(bytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(joined);
+}
+
+async function fetchGithubDiff(
+  target: GithubTarget,
+  options: CodeReviewOptions
+): Promise<string | undefined> {
+  try {
+    const response = await (options.fetcher ?? fetch)(target.apiUrl, {
+      method: "GET",
+      headers: {
+        accept: target.accept,
+        "user-agent": "Telegraph-Verity-Intelligence-Code-Review",
+        "x-github-api-version": "2026-03-10"
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const body = await readBoundedBody(response, options.maxSourceBytes ?? MAX_SOURCE_BYTES);
+    return body?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseDiff(source: string): ReviewLine[] | undefined {
+  if (!/^diff --git |^@@ -\d/m.test(source)) return undefined;
+  const result: ReviewLine[] = [];
+  let currentFile: string | undefined;
+  let newLine = 0;
+  let inHunk = false;
+  for (const line of source.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      currentFile = undefined;
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk && line.startsWith("+++ ")) {
+      const path = line.slice(4).trim();
+      currentFile = path === "/dev/null" ? undefined : path.replace(/^b\//, "");
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      newLine = Number(hunk[1]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || line.startsWith("\\")) continue;
+    if (line.startsWith("+")) {
+      result.push({ text: line.slice(1), line: newLine, ...(currentFile ? { file: currentFile } : {}) });
+      newLine++;
+    } else if (line.startsWith(" ")) {
+      newLine++;
+    }
+  }
+  return result;
+}
+
+function redactSensitiveLiteral(line: string): string {
+  return line.replace(
+    /((?:api[_-]?key|secret(?:[_-]?(?:key|access[_-]?key))?|password|access[_-]?token|client[_-]?secret|private[_-]?key|authorization)\s*[:=]\s*)(["'`])[^"'`]*\2/ig,
+    "$1$2[REDACTED]$2"
+  ).slice(0, 500);
+}
+
+function unavailableResponse(retrievedAt: string, code: string, message: string): VerityResponse<CodeReviewAnswer> {
+  return {
+    intent: "CODE_REVIEW",
+    verdict: "uncertain",
+    confidence: 0,
+    answer: {
+      findings: [], files_or_snippets_reviewed: 0, lines_reviewed: 0,
+      review_status: "unavailable", source_kind: "unavailable", scope: "static-heuristics"
+    },
+    evidence: [],
+    uncertainty: [{ code, message }],
+    retrieved_at: retrievedAt
+  };
+}
+
 export async function reviewCode(
   source: string,
   options: CodeReviewOptions = {}
 ): Promise<VerityResponse<CodeReviewAnswer>> {
   const retrievedAt = options.now?.() ?? new Date().toISOString();
   const normalized = source.trim();
-
   if (!normalized) {
     return {
-      intent: "CODE_REVIEW",
+      ...unavailableResponse(retrievedAt, "empty_code", "Provide source code, a diff, or a supported public GitHub pull request or commit link."),
       verdict: "rejected",
-      confidence: 1,
-      answer: { findings: [], files_or_snippets_reviewed: 0, lines_reviewed: 0, scope: "static-heuristics" },
-      evidence: [],
-      uncertainty: [{ code: "empty_code", message: "Provide source code or a diff to review." }],
-      retrieved_at: retrievedAt
+      confidence: 1
     };
   }
 
-  const lines = normalized.split(/\r?\n/);
+  let reviewSource = normalized;
+  let sourceKind: CodeReviewAnswer["source_kind"] = "inline";
+  if (isUrlLike(normalized)) {
+    const target = parseGithubTarget(normalized);
+    if (!target) return unavailableResponse(retrievedAt, "unsupported_source_link", "Only public github.com pull request and commit links are supported; no code was reviewed.");
+    const fetched = await fetchGithubDiff(target, options);
+    if (!fetched) return unavailableResponse(retrievedAt, "source_unavailable", "The public GitHub change could not be retrieved within the supported limits; no code was reviewed.");
+    if (!parseDiff(fetched)) return unavailableResponse(retrievedAt, "source_unavailable", "GitHub did not return a readable unified change; no code was reviewed.");
+    reviewSource = fetched;
+    sourceKind = target.kind;
+  }
+
+  const diffLines = parseDiff(reviewSource);
+  const lines: ReviewLine[] = diffLines ?? reviewSource.split(/\r?\n/).map((text, index) => ({ text, line: index + 1 }));
+  if (diffLines) sourceKind = sourceKind === "github_pull_request" || sourceKind === "github_commit" ? sourceKind : "diff";
+
   const findings: CodeReviewFinding[] = [];
   const evidence: VerityEvidence[] = [];
-
-  lines.forEach((line, index) => {
+  for (const item of lines) {
     for (const rule of RULES) {
-      if (rule.pattern.test(line)) {
-        const finding: CodeReviewFinding = {
-          rule_id: rule.id,
-          severity: rule.severity,
-          line: index + 1,
-          message: rule.message,
-          recommendation: rule.recommendation
-        };
-        findings.push(finding);
-        evidence.push(normalizeEvidence({
-          source_id: `code-review:line:${index + 1}:${rule.id}`,
-          source_type: "static-code-review",
-          title: `Line ${index + 1}: ${rule.id}`,
-          excerpt: line.trim().slice(0, 500),
-          retrieved_at: retrievedAt,
-          metadata: { line: index + 1, severity: rule.severity, rule_id: rule.id }
-        }));
-      }
+      if (!rule.pattern.test(item.text)) continue;
+      const finding: CodeReviewFinding = {
+        rule_id: rule.id, severity: rule.severity, line: item.line,
+        message: rule.message, recommendation: rule.recommendation
+      };
+      findings.push(finding);
+      evidence.push(normalizeEvidence({
+        source_id: `code-review:${item.file ? `${item.file}:` : ""}line:${item.line}:${rule.id}`,
+        source_type: "static-code-review",
+        title: `${item.file ? `${item.file}: ` : ""}Line ${item.line}: ${rule.id}`,
+        excerpt: redactSensitiveLiteral(item.text.trim()),
+        retrieved_at: retrievedAt,
+        metadata: { line: item.line, severity: rule.severity, rule_id: rule.id, ...(item.file ? { file: item.file } : {}) }
+      }));
     }
-  });
+  }
 
+  findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.line - b.line || a.rule_id.localeCompare(b.rule_id));
+  evidence.sort((a, b) => {
+    const left = Number(a.metadata?.line ?? 0);
+    const right = Number(b.metadata?.line ?? 0);
+    return left - right || String(a.metadata?.rule_id ?? "").localeCompare(String(b.metadata?.rule_id ?? ""));
+  });
   const highFindings = findings.filter((finding) => finding.severity === "high").length;
   const mediumFindings = findings.filter((finding) => finding.severity === "medium").length;
-  const confidence = findings.length === 0 ? 0.55 : Math.min(0.9, 0.65 + findings.length * 0.05);
+  const uniqueFiles = diffLines ? new Set(diffLines.map((line) => line.file).filter(Boolean)).size : 1;
+  const reviewedFiles = diffLines && diffLines.length > 0 ? Math.max(1, uniqueFiles) : uniqueFiles;
+  const reviewedLines = diffLines ? diffLines.length : lines.length;
+  if (diffLines && reviewedLines === 0) {
+    return unavailableResponse(retrievedAt, "no_added_lines", "The supplied change contained no added source lines for this static review; no findings were produced and this is not an approval.");
+  }
 
   return {
     intent: "CODE_REVIEW",
-    verdict: highFindings > 0 ? "likely" : findings.length > 0 ? "uncertain" : "uncertain",
-    confidence,
+    verdict: highFindings > 0 ? "likely" : "uncertain",
+    confidence: findings.length === 0 ? 0.55 : Math.min(0.9, 0.65 + findings.length * 0.05),
     answer: {
       findings,
-      files_or_snippets_reviewed: 1,
-      lines_reviewed: lines.length,
+      files_or_snippets_reviewed: reviewedFiles || (diffLines ? 0 : 1),
+      lines_reviewed: reviewedLines,
+      review_status: "completed",
+      source_kind: sourceKind,
       scope: "static-heuristics"
     },
     evidence,
@@ -137,10 +348,7 @@ export async function reviewCode(
         code: "static_review_only",
         message: "This is a bounded heuristic review, not a full semantic security audit. Findings may be false positives, and absence of findings does not prove the code is safe."
       },
-      ...(mediumFindings > 0 ? [{
-        code: "manual_validation_needed",
-        message: "Review medium-severity findings in context before taking action."
-      }] : [])
+      ...(mediumFindings > 0 ? [{ code: "manual_validation_needed", message: "Review medium-severity findings in context before taking action." }] : [])
     ],
     retrieved_at: retrievedAt
   };
