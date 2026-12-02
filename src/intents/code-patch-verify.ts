@@ -1,6 +1,7 @@
 import type { VerityEvidence, VerityResponse } from "../contracts/verity-response.js";
 
 type CheckRun = { name?: string; status?: string; conclusion?: string | null; html_url?: string; started_at?: string | null; completed_at?: string | null; app?: { name?: string } };
+type CommitStatus = { context?: string; state?: string; target_url?: string | null; updated_at?: string | null };
 type Answer = { repository: string; commit_sha: string; total_checks: number; successful: number; failed: number; pending: number; conclusion: "success" | "failure" | "cancelled" | "skipped" | "neutral" | "timed_out" | "pending" | "inconclusive" | "no_checks"; checks: Array<{ name: string; app: string; status: string; conclusion: string; url?: string }> };
 type Options = { fetchImpl?: typeof fetch; now?: () => string; timeoutMs?: number };
 
@@ -108,11 +109,30 @@ export async function verifyCodePatch(input: unknown, options: Options = {}): Pr
     return summarizeChecks(repository, sha, [runCheck], retrievedAt);
   }
 
-  const lookup = await getJson(`https://api.github.com/repos/${repository}/commits/${sha}/check-runs?per_page=100`);
-  if (lookup.error) return respond("insufficient_evidence", lookup.error.code, lookup.error.message);
-  const runs = Array.isArray(lookup.payload?.check_runs) ? lookup.payload.check_runs as CheckRun[] : [];
-  if (!runs.length) return respond("insufficient_evidence", "no_check_runs", "No GitHub check runs were found for this commit; this is not proof that the patch builds or passes tests.");
-  return summarizeChecks(repository, sha, runs, retrievedAt);
+  const [checksLookup, statusesLookup] = await Promise.all([
+    getJson(`https://api.github.com/repos/${repository}/commits/${sha}/check-runs?per_page=100`),
+    getJson(`https://api.github.com/repos/${repository}/commits/${sha}/status`)
+  ]);
+  const checkRuns = Array.isArray(checksLookup.payload?.check_runs) ? checksLookup.payload.check_runs as CheckRun[] : [];
+  const statuses = Array.isArray(statusesLookup.payload?.statuses) ? statusesLookup.payload.statuses as CommitStatus[] : [];
+  const statusChecks: CheckRun[] = statuses.flatMap((status) => {
+    const state = typeof status.state === "string" ? status.state.toLowerCase() : "";
+    if (!["success", "failure", "error", "pending"].includes(state)) return [];
+    return [{
+      name: typeof status.context === "string" && status.context.trim() ? status.context : "GitHub commit status",
+      app: { name: "GitHub Commit Status" },
+      status: state === "pending" ? "in_progress" : "completed",
+      conclusion: state === "error" ? "failure" : state,
+      ...(typeof status.target_url === "string" && status.target_url ? { html_url: status.target_url } : {})
+    }];
+  });
+  const allChecks = [...checkRuns, ...statusChecks];
+  if (!allChecks.length) {
+    const error = checksLookup.error ?? statusesLookup.error;
+    if (error) return respond("insufficient_evidence", error.code, error.message);
+    return respond("insufficient_evidence", "no_check_runs", "GitHub returned no check runs or commit status contexts for this commit; this is not proof that the patch builds or passes tests.");
+  }
+  return summarizeChecks(repository, sha, allChecks, retrievedAt);
 }
 
 function summarizeChecks(repository: string, sha: string, runs: CheckRun[], retrievedAt: string): VerityResponse<Answer> {
@@ -130,15 +150,15 @@ function summarizeChecks(repository: string, sha: string, runs: CheckRun[], retr
   const conclusion: Answer["conclusion"] = pending ? "pending" : failed ? "failure" : inconclusive ? "inconclusive" : "success";
   const answer: Answer = { repository, commit_sha: sha, total_checks: checks.length, successful, failed, pending, conclusion, checks };
   const evidence: VerityEvidence[] = checks.filter(c => c.url).map(c => ({
-    source_id: `github-check:${repository}:${sha}:${c.name}`,
-    source_type: "github-check-run",
+    source_id: `${c.app === "GitHub Commit Status" ? "github-commit-status" : "github-check-run"}:${repository}:${sha}:${c.name}`,
+    source_type: c.app === "GitHub Commit Status" ? "github-commit-status" : "github-check-run",
     title: `${c.app}: ${c.name} — ${c.conclusion}`,
     url: c.url!,
     excerpt: `status=${c.status}; conclusion=${c.conclusion}`,
     retrieved_at: retrievedAt,
     metadata: { status: c.status, conclusion: c.conclusion }
   }));
-  const verdict = pending ? "uncertain" : failed ? "not_found" : inconclusive ? "insufficient_evidence" : "confirmed";
+  const verdict = pending ? "uncertain" : inconclusive ? "insufficient_evidence" : "confirmed";
   return {
     intent: "CODE_PATCH_VERIFY", verdict, confidence: pending ? 0.7 : failed ? 0.95 : inconclusive ? 0 : 0.9,
     answer, evidence,

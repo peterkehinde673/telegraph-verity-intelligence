@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { verifyCodePatch } from "../dist/intents/code-patch-verify.js";
 
 test("CODE_PATCH_VERIFY reports successful GitHub CI checks with evidence", async () => {
+  const urls = [];
   const result = await verifyCodePatch({ repository: "owner/project", commit_sha: "a".repeat(40) }, {
     now: () => "2026-10-12T00:00:00.000Z",
     fetchImpl: async (url, init) => {
+      urls.push(String(url));
       assert.match(String(url), /^https:\/\/api\.github\.com\/repos\/owner\/project\/commits\//);
       assert.equal(init.method, "GET");
+      if (String(url).endsWith("/status")) return Response.json({ state: "success", statuses: [] });
       return new Response(JSON.stringify({ check_runs: [
         { name: "tests", status: "completed", conclusion: "success", html_url: "https://github.com/owner/project/actions/runs/1" },
         { name: "build", status: "completed", conclusion: "success", html_url: "https://github.com/owner/project/actions/runs/2" }
@@ -18,6 +21,41 @@ test("CODE_PATCH_VERIFY reports successful GitHub CI checks with evidence", asyn
   assert.equal(result.verdict, "confirmed");
   assert.equal(result.answer.successful, 2);
   assert.equal(result.evidence.length, 2);
+  assert.ok(urls.some(url => url.endsWith("/check-runs?per_page=100")));
+  assert.ok(urls.some(url => url.endsWith("/status")));
+});
+
+test("CODE_PATCH_VERIFY uses legacy commit status contexts when check runs are absent", async () => {
+  const result = await verifyCodePatch({ repository: "owner/project", commit_sha: "abcdef0" }, {
+    fetchImpl: async url => String(url).endsWith("/status")
+      ? Response.json({ state: "success", statuses: [
+          { context: "ci/tests", state: "success", target_url: "https://ci.example/runs/17" },
+          { context: "ci/build", state: "success", target_url: "https://ci.example/runs/18" }
+        ] })
+      : Response.json({ total_count: 0, check_runs: [] })
+  });
+
+  assert.equal(result.answer.conclusion, "success");
+  assert.equal(result.answer.successful, 2);
+  assert.equal(result.evidence.length, 2);
+  assert.ok(result.evidence.every(item => item.source_type === "github-commit-status"));
+});
+
+test("CODE_PATCH_VERIFY combines Checks API and commit status outcomes without hiding failures", async () => {
+  const result = await verifyCodePatch({ repository: "owner/project", commit_sha: "abcdef0" }, {
+    fetchImpl: async url => String(url).endsWith("/status")
+      ? Response.json({ state: "failure", statuses: [
+          { context: "legacy/integration", state: "failure", target_url: "https://ci.example/runs/19" }
+        ] })
+      : Response.json({ check_runs: [
+          { name: "unit tests", status: "completed", conclusion: "success", html_url: "https://github.com/owner/project/actions/runs/20" }
+        ] })
+  });
+
+  assert.equal(result.answer.successful, 1);
+  assert.equal(result.answer.failed, 1);
+  assert.equal(result.answer.conclusion, "failure");
+  assert.equal(result.verdict, "confirmed");
 });
 
 test("CODE_PATCH_VERIFY distinguishes pending checks and rejects invalid identifiers", async () => {
