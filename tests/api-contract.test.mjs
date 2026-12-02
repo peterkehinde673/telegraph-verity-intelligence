@@ -404,6 +404,9 @@ test("canonical email DNS lookup maps NOERROR and NXDOMAIN without hiding resolv
   }));
   const found = await success.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "example.com", record_type: "MX" } });
   assert.equal(found.answer.lookup_ok, true);
+  assert.equal(found.answer.record_exists, true);
+  assert.equal(found.answer.dns_status, "answer");
+  assert.deepEqual(found.answer.records, [{ exchange: "mail.example.com", priority: 10 }]);
   assert.deepEqual(validateVerityResponse(found, "EMAIL_SECURITY_GENERAL"), []);
 
   const absent = createIntentRouter(createIntentHandlers({
@@ -411,6 +414,9 @@ test("canonical email DNS lookup maps NOERROR and NXDOMAIN without hiding resolv
   }));
   const missing = await absent.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "missing.example", record_type: "MX" } });
   assert.equal(missing.answer.lookup_ok, true);
+  assert.equal(missing.answer.record_exists, false);
+  assert.equal(missing.answer.dns_status, "nxdomain");
+  assert.deepEqual(missing.answer.records, []);
   assert.equal(missing.verdict, "not_found");
   assert.deepEqual(validateVerityResponse(missing, "EMAIL_SECURITY_GENERAL"), []);
 
@@ -419,7 +425,10 @@ test("canonical email DNS lookup maps NOERROR and NXDOMAIN without hiding resolv
   }));
   const noRecord = await noData.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "example.com", record_type: "MX" } });
   assert.equal(noRecord.answer.lookup_ok, true);
-  assert.equal(noRecord.verdict, "confirmed");
+  assert.equal(noRecord.answer.record_exists, false);
+  assert.equal(noRecord.answer.dns_status, "no_data");
+  assert.deepEqual(noRecord.answer.records, []);
+  assert.equal(noRecord.verdict, "not_found");
   assert.deepEqual(validateVerityResponse(noRecord, "EMAIL_SECURITY_GENERAL"), []);
 
   const outage = createIntentRouter(createIntentHandlers({
@@ -428,8 +437,24 @@ test("canonical email DNS lookup maps NOERROR and NXDOMAIN without hiding resolv
   const failedLookup = await outage.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input: { domain: "example.com", record_type: "MX" } });
   assert.equal(failedLookup.verdict, "insufficient_evidence");
   assert.equal(failedLookup.answer.lookup_ok, false);
+  assert.equal(failedLookup.answer.dns_status, "unavailable");
   assert.equal(failedLookup.lookup_ok, false);
   assert.deepEqual(validateVerityResponse(failedLookup, "EMAIL_SECURITY_GENERAL"), []);
+
+  const timeout = createIntentRouter(createIntentHandlers({
+    EMAIL_SECURITY: {
+      timeoutMs: 5,
+      resolveImpl: async () => new Promise(() => {})
+    }
+  }));
+  const timedOut = await timeout.dispatch({
+    intent: "EMAIL_SECURITY_GENERAL",
+    input: { domain: "example.com", record_type: "MX" }
+  });
+  assert.equal(timedOut.verdict, "insufficient_evidence");
+  assert.equal(timedOut.answer.lookup_ok, false);
+  assert.equal(timedOut.answer.dns_status, "unavailable");
+  assert.deepEqual(validateVerityResponse(timedOut, "EMAIL_SECURITY_GENERAL"), []);
 });
 
 test("EMAIL_SECURITY_GENERAL returns a schema-valid false result for invalid DNS lookups", async () => {
@@ -447,6 +472,66 @@ test("EMAIL_SECURITY_GENERAL returns a schema-valid false result for invalid DNS
     assert.equal(result.uncertainty[0]?.code, "invalid_dns_request");
     assert.deepEqual(validateVerityResponse(result, "EMAIL_SECURITY_GENERAL"), []);
   }
+});
+
+test("EMAIL_SECURITY_GENERAL resolves mail-auth record aliases and underscore DNS owner names", async () => {
+  const calls = [];
+  const router = createIntentRouter(createIntentHandlers({
+    EMAIL_SECURITY: {
+      resolveImpl: async (name, type) => {
+        calls.push([name, type]);
+        return [];
+      }
+    }
+  }));
+
+  for (const input of [
+    { domain: "example.com", record_type: "SPF" },
+    { domain: "example.com", record_type: "DMARC" },
+    { domain: "selector._domainkey.example.com", record_type: "DKIM" },
+    { domain: "_dmarc.example.com", record_type: "TXT" },
+    { domain: "example.com", record_type: "NAPTR" }
+  ]) {
+    const result = await router.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input });
+    assert.equal(result.answer.lookup_ok, true, `${input.record_type} should report that the DNS query completed`);
+    assert.deepEqual(validateVerityResponse(result, "EMAIL_SECURITY_GENERAL"), []);
+  }
+
+  assert.deepEqual(calls, [
+    ["example.com", "TXT"],
+    ["_dmarc.example.com", "TXT"],
+    ["selector._domainkey.example.com", "TXT"],
+    ["_dmarc.example.com", "TXT"],
+    ["example.com", "NAPTR"]
+  ]);
+
+  const policyRouter = createIntentRouter(createIntentHandlers({
+    EMAIL_SECURITY: {
+      resolveImpl: async (name, type) => {
+        if (type !== "TXT") return [];
+        if (name === "example.com") return [["google-site-verification=abc"], ["v=spf1 -all"]];
+        if (name === "_dmarc.example.com") return [["v=DMARC1; p=reject"], ["unrelated=value"]];
+        return [["v=DKIM1; k=rsa; p=public-key"], ["unrelated=value"]];
+      }
+    }
+  }));
+  for (const [input, expected] of [
+    [{ domain: "example.com", record_type: "SPF" }, [["v=spf1 -all"]]],
+    [{ domain: "example.com", record_type: "DMARC" }, [["v=DMARC1; p=reject"]]],
+    [{ domain: "selector._domainkey.example.com", record_type: "DKIM" }, [["v=DKIM1; k=rsa; p=public-key"]]]
+  ]) {
+    const result = await policyRouter.dispatch({ intent: "EMAIL_SECURITY_GENERAL", input });
+    assert.equal(result.answer.record_exists, true);
+    assert.deepEqual(result.answer.records, expected);
+  }
+
+  const noSelector = await router.dispatch({
+    intent: "EMAIL_SECURITY_GENERAL",
+    input: { domain: "example.com", record_type: "DKIM" }
+  });
+  assert.equal(noSelector.answer.lookup_ok, false);
+  assert.equal(noSelector.uncertainty[0]?.code, "dkim_selector_required");
+  assert.deepEqual(validateVerityResponse(noSelector, "EMAIL_SECURITY_GENERAL"), []);
 });
 
 test("SLA abstains without uptime evidence and regression compares injected GitHub checks with a baseline", async () => {
@@ -549,14 +634,20 @@ test("canonical code patch preserves valid neutral and skipped CI conclusions", 
 
 test("URL_SCAN_VERDICT scopes an empty successful lookup without claiming general safety", async () => {
   const safeRouter = createIntentRouter(createIntentHandlers({
-    URL_SAFE: { lookupImpl: async () => [] }
+    URL_SAFE: {
+      lookupImpl: async () => [],
+      now: () => "2026-11-05T00:00:00.000Z"
+    }
   }));
   const safe = await safeRouter.dispatch({ intent: "URL_SCAN_VERDICT", input: { url: "https://example.com" } });
   assert.equal(safe.verdict, "uncertain");
-  assert.equal(safe.safe, true);
-  assert.equal(safe.answer.safe, true);
+  assert.equal(safe.safe, false);
+  assert.equal(safe.answer.safe, false);
   assert.equal(safe.answer.assessment, "no_match");
-  assert.match(safe.answer.summary, /does not guarantee that the URL is safe/i);
+  assert.equal(safe.answer.detections, 0);
+  assert.equal(safe.answer.provider, "google-safe-browsing");
+  assert.equal(safe.answer.checked_at, "2026-11-05T00:00:00.000Z");
+  assert.match(safe.answer.summary, /URL is not verified safe/i);
   assert.match(safe.uncertainty[0].message, /no match in the queried lists at retrieval time/i);
   assert.match(safe.uncertainty[0].message, /not proof|not a guarantee/i);
   assert.deepEqual(validateVerityResponse(safe, "URL_SCAN_VERDICT"), []);
@@ -566,6 +657,9 @@ test("URL_SCAN_VERDICT scopes an empty successful lookup without claiming genera
   }));
   const flagged = await flaggedRouter.dispatch({ intent: "URL_SCAN_VERDICT", input: { url: "https://example.com" } });
   assert.equal(flagged.safe, false);
+  assert.equal(flagged.answer.assessment, "flagged");
+  assert.equal(flagged.answer.detections, 1);
+  assert.deepEqual(flagged.answer.matches, [{ threat_type: "MALWARE", source: "google-safe-browsing" }]);
   assert.deepEqual(validateVerityResponse(flagged, "URL_SCAN_VERDICT"), []);
 
   const unavailableRouter = createIntentRouter({ URL_SCAN: async () => ({
@@ -576,7 +670,22 @@ test("URL_SCAN_VERDICT scopes an empty successful lookup without claiming genera
   }) });
   const unavailable = await unavailableRouter.dispatch({ intent: "URL_SCAN_VERDICT", input: { url: "https://example.com" } });
   assert.equal(unavailable.verdict, "insufficient_evidence");
-  assert.equal(Object.hasOwn(unavailable, "safe"), false);
+  assert.equal(unavailable.safe, false);
+  assert.equal(unavailable.answer.safe, false);
+  assert.equal(unavailable.answer.assessment, "unavailable");
+  assert.deepEqual(validateVerityResponse(unavailable, "URL_SCAN_VERDICT"), []);
+
+  const invalidRouter = createIntentRouter({ URL_SCAN: async () => ({
+    intent: "URL_SAFE", verdict: "rejected", confidence: 1,
+    answer: { normalized_url: "", matches: [], provider: "google-safe-browsing" }, evidence: [],
+    uncertainty: [{ code: "invalid_url", message: "Only HTTP(S) URLs can be checked." }],
+    retrieved_at: "2026-11-05T00:00:00.000Z"
+  }) });
+  const invalid = await invalidRouter.dispatch({ intent: "URL_SCAN_VERDICT", input: { url: "ftp://example.com" } });
+  assert.equal(invalid.verdict, "insufficient_evidence");
+  assert.equal(invalid.safe, false);
+  assert.equal(invalid.answer.assessment, "invalid_or_unsupported");
+  assert.deepEqual(validateVerityResponse(invalid, "URL_SCAN_VERDICT"), []);
 });
 
 test("MALWARE_DETECTION_HASH does not turn a feed no-match into malicious=false", async () => {
