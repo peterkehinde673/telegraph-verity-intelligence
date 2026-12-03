@@ -411,8 +411,27 @@ test("canonical wallet balance uses a block-pinned Ethereum RPC result in Gwei",
   }));
   const result = await router.dispatch({ intent: "ONCHAIN_METRIC_VERIFY_GENERAL", input: { address: `0x${"a".repeat(40)}`, block: 123 } });
   assert.equal(result.answer.balance_gwei, 1.234567);
+  assert.equal(result.answer.balance_wei, "1234567890");
+  assert.equal(result.answer.rpc_host, "rpc.example.test");
   assert.equal(result.answer.block, "123");
   assert.equal(result.answer.chain, "ethereum");
+  assert.deepEqual(validateVerityResponse(result, "ONCHAIN_METRIC_VERIFY_GENERAL"), []);
+});
+
+test("canonical on-chain provider failure stays a valid explicit unavailable response", async () => {
+  const router = createIntentRouter(createIntentHandlers({
+    ONCHAIN_METRIC_VERIFY: {
+      lookupBalanceImpl: async () => { throw new Error("RPC unavailable"); }
+    }
+  }));
+  const result = await router.dispatch({
+    intent: "ONCHAIN_METRIC_VERIFY_GENERAL",
+    input: { address: `0x${"a".repeat(40)}`, block: 123, chain: "polygon", metric: "balance" }
+  });
+  assert.equal(result.verdict, "insufficient_evidence");
+  assert.equal(result.answer.balance_gwei, null);
+  assert.equal(result.answer.chain, "polygon");
+  assert.equal(result.answer.metric, "balance");
   assert.deepEqual(validateVerityResponse(result, "ONCHAIN_METRIC_VERIFY_GENERAL"), []);
 });
 

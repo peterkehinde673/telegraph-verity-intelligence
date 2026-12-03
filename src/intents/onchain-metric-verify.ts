@@ -128,12 +128,20 @@ export async function onchainBalanceVerify(input: unknown, options: OnchainMetri
       const count = Number(countText);
       if (!Number.isSafeInteger(count) || count < 0 || count > 1_000_000_000_000) throw new Error("invalid_transaction_count");
       const balanceGwei = Number((BigInt(balanceWei) / 1000n).toString()) / 1_000_000;
-      const answer = { ...baseAnswer, address, block: blockNumber.toString(10), balance_gwei: balanceGwei, tx_count: count };
+      const answer = {
+        ...baseAnswer,
+        address,
+        block: blockNumber.toString(10),
+        balance_gwei: balanceGwei,
+        balance_wei: balanceWei,
+        tx_count: count,
+        rpc_host: rpcHost
+      };
       const evidence = normalizeEvidence({
         source_id: `${chain}:account-metrics:${address.toLowerCase()}:${blockNumber}`,
         source_type: "evm-json-rpc",
         title: `${chain} account balance and transaction count at block ${blockNumber}`,
-        excerpt: `${address.toLowerCase()} had ${balanceGwei} Gwei and transaction count ${count} on ${chain} at block ${blockNumber}. RPC node: ${rpcHost}.`,
+        excerpt: `${address.toLowerCase()} had ${balanceGwei} Gwei (${balanceWei} Wei) and transaction count ${count} on ${chain} at block ${blockNumber}. Independently reproducible with eth_getBalance and eth_getTransactionCount at that chain and block. RPC node: ${rpcHost}.`,
         retrieved_at: retrievedAt
       });
       return { intent: "ONCHAIN_METRIC_VERIFY", verdict: "confirmed", confidence: 1, answer, evidence: [evidence],
@@ -148,12 +156,20 @@ export async function onchainBalanceVerify(input: unknown, options: OnchainMetri
     const balanceWei = BigInt(result.balance_wei);
     // The published contract expresses native-token balances in Gwei to six decimals.
     const balanceGwei = Number((balanceWei / 1000n).toString()) / 1_000_000;
-    const answer = { ...baseAnswer, balance_gwei: balanceGwei, address: result.address, block: result.block_number, chain };
+    const answer = {
+      ...baseAnswer,
+      balance_gwei: balanceGwei,
+      balance_wei: result.balance_wei,
+      address: result.address,
+      block: result.block_number,
+      chain,
+      rpc_host: result.rpc_host
+    };
     const evidence = normalizeEvidence({
       source_id: `${chain}:balance:${result.address}:${result.block_number}`,
       source_type: "evm-json-rpc",
       title: `${chain} native-token balance at block ${result.block_number}`,
-      excerpt: `${result.address} had ${balanceGwei} Gwei at ${chain} block ${result.block_number}. RPC node: ${result.rpc_host}.`,
+      excerpt: `${result.address} had ${balanceGwei} Gwei (${result.balance_wei} Wei) at ${chain} block ${result.block_number}. Independently reproducible with eth_getBalance at that chain and block. RPC node: ${result.rpc_host}.`,
       retrieved_at: retrievedAt
     });
     return { intent: "ONCHAIN_METRIC_VERIFY", verdict: "confirmed", confidence: 1, answer, evidence: [evidence],

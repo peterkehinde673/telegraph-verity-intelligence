@@ -199,7 +199,14 @@ function validateCanonicalAnswer(intent: string, response: Record<string, unknow
       const value = nestedAnswer && Object.hasOwn(nestedAnswer, fieldSpec.name)
         ? nestedAnswer[fieldSpec.name]
         : response[fieldSpec.name];
-      if (value === undefined || value === null) { errors.push(`${intent} response.${fieldSpec.name} is required`); continue; }
+      const unavailableOnchainBalance = intent === "ONCHAIN_METRIC_VERIFY_GENERAL"
+        && fieldSpec.name === "balance_gwei"
+        && response.verdict === "insufficient_evidence";
+      if (value === undefined || (value === null && !unavailableOnchainBalance)) {
+        errors.push(`${intent} response.${fieldSpec.name} is required`);
+        continue;
+      }
+      if (value === null) continue;
       if (fieldSpec.type === "string" && (typeof value !== "string" || (fieldSpec.maxLength !== undefined && value.length > fieldSpec.maxLength))) errors.push(`${intent} response.${fieldSpec.name} must be a string${fieldSpec.maxLength ? ` of at most ${fieldSpec.maxLength} characters` : ""}`);
       if (fieldSpec.type === "list" && !Array.isArray(value)) errors.push(`${intent} response.${fieldSpec.name} must be a list`);
       if (fieldSpec.type === "boolean" && typeof value !== "boolean") errors.push(`${intent} response.${fieldSpec.name} must be a boolean`);

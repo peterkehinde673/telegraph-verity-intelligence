@@ -208,14 +208,24 @@ intent_mapping:
     output:
       balance_gwei:
         path: answer.balance_gwei
+      balance_wei:
+        path: answer.balance_wei
       address:
         path: answer.address
       block:
         path: answer.block
       chain:
         path: answer.chain
+      metric:
+        path: answer.metric
       tx_count:
         path: answer.tx_count
+      rpc_host:
+        path: answer.rpc_host
+      evidence:
+        path: evidence
+      retrieved_at:
+        path: retrieved_at
   CONTENT_VERIFICATION_GENERAL:
     endpoint: /v1/intent
     input:
@@ -246,6 +256,24 @@ intent_mapping:
     output:
       lookup_ok:
         path: answer.lookup_ok
+      domain:
+        path: answer.domain
+      record_type:
+        path: answer.record_type
+      dns_type:
+        path: answer.dns_type
+      record_exists:
+        path: answer.record_exists
+      records:
+        path: answer.records
+      dns_status:
+        path: answer.dns_status
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
   CVE_LOOKUP_CVSS:
     endpoint: /v1/intent
     input:
@@ -663,9 +691,13 @@ output_schema:
           threat_entry: { type: string }
           source: { type: string }
     balance_gwei:
-      type: number
+      type: [number, "null"]
       minimum: 0
       description: ONCHAIN_METRIC_VERIFY_GENERAL balance at the requested block, expressed in Gwei.
+    balance_wei:
+      type: string
+      pattern: "^(0|[1-9][0-9]*)$"
+      description: Exact native-token balance in Wei at the requested block.
     address:
       type: string
     block:
@@ -677,10 +709,13 @@ output_schema:
       type: string
       description: ONCHAIN_METRIC_VERIFY_GENERAL metric queried at the requested block.
     tx_count:
-      type: integer
+      type: [integer, "null"]
       minimum: 0
       maximum: 1000000000000
       description: Supporting account nonce at the requested block; the live contract marks this field as off-chain, while balance_gwei is the scored field.
+    rpc_host:
+      type: string
+      description: RPC host that returned the block-pinned on-chain value.
     published:
       type: string
     references:
@@ -723,6 +758,9 @@ output_schema:
     record_type:
       type: string
       description: Requested DNS RR type or Email Security policy alias.
+    domain:
+      type: string
+      description: Normalized DNS owner name queried by EMAIL_SECURITY_GENERAL.
     records:
       type: array
       items:
