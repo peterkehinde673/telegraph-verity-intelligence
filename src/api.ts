@@ -385,12 +385,15 @@ function adaptCanonicalResponse(
       throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "The requested block-pinned Ethereum balance is unavailable.");
     }
     const input = asRecord(canonicalInput) ?? {};
+    const chain = typeof input.chain === "string" ? input.chain : "ethereum";
+    const metric = typeof input.metric === "string" ? input.metric : "balance";
     return {
       ...response,
       answer: {
         address: typeof input.address === "string" ? input.address : "",
         block: typeof input.block === "number" ? String(input.block) : typeof input.block === "string" ? input.block : "",
-        chain: "ethereum-mainnet",
+        chain,
+        metric,
         balance_gwei: null
       },
       details: answer
