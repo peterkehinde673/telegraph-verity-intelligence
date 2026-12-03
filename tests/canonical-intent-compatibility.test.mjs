@@ -68,6 +68,45 @@ test("canonical CVE and vulnerability handlers return the requested v3.1 score w
   assert.equal(calls, 4); // Three NVD lookups plus the legacy handler's KEV lookup.
 });
 
+test("CVE_LOOKUP_CVSS accepts an NVD CVSS v3.0 score when v3.1 is absent; vulnerability triage remains v3.1-only", async () => {
+  const handlers = createIntentHandlers({
+    CVE_LOOKUP: { fetchImpl: async () => Response.json(nvdRecord({
+      cvssMetricV30: [{ type: "Primary", cvssData: { baseScore: 8.1, baseSeverity: "HIGH", vectorString: "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" } }]
+    })) }
+  });
+  const cve = await handlers.CVE_LOOKUP_CVSS({ cve_id: "CVE-2024-12345" });
+  const triage = await handlers.VULNERABILITY_TRIAGE_GENERAL({ cve_id: "CVE-2024-12345" });
+
+  assert.equal(cve.answer.cvss_score, 8.1);
+  assert.equal(cve.details.cvss.version, "3.0");
+  assert.equal(cve.verdict, "confirmed");
+  assert.equal(triage.answer.cvss_base_score, null);
+  assert.equal(triage.verdict, "insufficient_evidence");
+});
+
+test("CVE_LOOKUP_CVSS keeps the scored value usable when optional NVD metadata is absent", async () => {
+  const handlers = createIntentHandlers({
+    CVE_LOOKUP: { fetchImpl: async () => Response.json({
+      totalResults: 1,
+      vulnerabilities: [{ cve: {
+        id: "CVE-2024-12345",
+        metrics: { cvssMetricV31: [{ type: "Primary", cvssData: { baseScore: 7.5 } }] }
+      } }]
+    }) }
+  });
+  const result = await createIntentRouter(handlers).dispatch({
+    intent: "CVE_LOOKUP_CVSS",
+    input: { cve_id: "CVE-2024-12345" }
+  });
+
+  assert.equal(result.answer.cvss_score, 7.5);
+  assert.equal(result.answer.severity, "HIGH");
+  assert.equal(result.answer.score_version, "3.1");
+  assert.equal(result.answer.source, "NVD");
+  assert.equal(result.answer.retrieved_at, result.retrieved_at);
+  assert.deepEqual(validateVerityResponse(result, "CVE_LOOKUP_CVSS"), []);
+});
+
 test("canonical CVSS handlers return a schema-valid abstention without v3.1 data and reject malformed CVE input", async () => {
   const handlers = createIntentHandlers({
     CVE_LOOKUP: { fetchImpl: async () => Response.json(nvdRecord({ cvssMetricV40: metric(9.0) })) }

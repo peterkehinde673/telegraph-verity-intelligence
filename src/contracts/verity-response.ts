@@ -172,8 +172,7 @@ function validateCanonicalAnswer(intent: string, response: Record<string, unknow
     EMAIL_SECURITY_GENERAL: [{ name: "lookup_ok", type: "boolean" }],
     MALWARE_DETECTION_HASH: [{ name: "malicious", type: "boolean" }],
     CVE_LOOKUP_CVSS: [
-      { name: "cve_id", type: "string" }, { name: "cvss_score", type: "number", min: 0, max: 10, decimals: 6 },
-      { name: "severity", type: "enum", allowed: ["NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"] }, { name: "description", type: "string" }, { name: "published", type: "string" }, { name: "references", type: "list" }
+      { name: "cve_id", type: "string" }, { name: "cvss_score", type: "number", min: 0, max: 10, decimals: 6 }
     ],
     SSL_VERIFICATION_CERT: [{ name: "certificate_valid", type: "boolean" }],
     DNS_RECORD_LOOKUP_GENERAL: [{ name: "has_record", type: "boolean" }],

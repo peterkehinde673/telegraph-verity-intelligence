@@ -388,15 +388,15 @@ function extractiveResearchSynthesis(question: string, sources: ResearchSource[]
   }).sort((a, b) => b.relevance - a.relevance || a.sourceIndex - b.sourceIndex || a.sentenceIndex - b.sentenceIndex);
 
   const selected: typeof candidates = [];
-  const usedSources = new Set<number>();
+  const sourceSentenceCounts = new Map<number, number>();
   const seenStatements = new Set<string>();
   for (const candidate of candidates) {
     const normalized = candidate.sentence.toLowerCase();
-    if (usedSources.has(candidate.sourceIndex) || seenStatements.has(normalized)) continue;
-    usedSources.add(candidate.sourceIndex);
+    if ((sourceSentenceCounts.get(candidate.sourceIndex) ?? 0) >= 2 || seenStatements.has(normalized)) continue;
+    sourceSentenceCounts.set(candidate.sourceIndex, (sourceSentenceCounts.get(candidate.sourceIndex) ?? 0) + 1);
     seenStatements.add(normalized);
     selected.push(candidate);
-    if (selected.length === 3) break;
+    if (selected.length === 4) break;
   }
   const keyPoints = selected.map((item) => item.sentence);
   return { synthesis: keyPoints.join(" ").slice(0, 1200), key_points: keyPoints };
@@ -420,6 +420,74 @@ function defaultSentimentAnalysisOptions(): SentimentAnalysisOptions {
 function defaultAiTextDetectionOptions(): AiTextDetectionOptions {
   const apiKey = process.env.PANGRAM_API_KEY?.trim();
   return apiKey ? { detectImpl: (text) => pangramDetect(text, { apiKey }) } : {};
+}
+
+function defaultContentVerificationOptions(): ContentVerificationOptions {
+  const apiKey = process.env.GOOGLE_FACT_CHECK_API_KEY?.trim();
+  const jinaApiKey = process.env.JINA_API_KEY?.trim();
+  if (!apiKey && !jinaApiKey) return {};
+  return {
+    verifyImpl: async (content) => {
+      let claimText = content.trim();
+      let fetchedPage = false;
+      try {
+        const url = new URL(claimText);
+        if (url.protocol === "http:" || url.protocol === "https:") {
+          if (url.username || url.password) {
+            return { signal: "indeterminate", explanation: "The supplied URL contains credentials and was not fetched.", evidence: [] };
+          }
+          const page = await readUrl(url.toString(), process.env.JINA_API_KEY);
+          const firstSentence = page.content.replace(/\s+/g, " ").trim().match(/[^.!?]+(?:[.!?]+|$)/)?.[0]?.trim() ?? "";
+          if (firstSentence.length < 20 || firstSentence.length > 500) {
+            return { signal: "indeterminate", explanation: "The page was retrieved, but no concise factual statement could be isolated for a fact-check lookup.", evidence: [] };
+          }
+          claimText = firstSentence;
+          fetchedPage = true;
+        }
+      } catch {
+        // Non-URL text is checked directly. A syntactically valid URL that
+        // fails retrieval is not silently reinterpreted as a factual claim.
+        if (/^https?:\/\//i.test(claimText)) throw new Error("content_url_retrieval_failed");
+      }
+
+      let result: Awaited<ReturnType<typeof googleFactCheckClaim>> | undefined;
+      if (apiKey) {
+        try { result = await googleFactCheckClaim(claimText, apiKey); } catch {
+          // Use web search only to collect leads. It cannot establish a truth verdict.
+        }
+      }
+      const signal = result?.verdict === "true" || result?.verdict === "mostly_true"
+        ? "verified"
+        : result?.verdict === "false" || result?.verdict === "mostly_false"
+          ? "false"
+          : result?.verdict === "mixed" || result?.verdict === "misleading"
+            ? "misleading"
+            : "indeterminate";
+      const scope = fetchedPage ? " The assessment covers only the first extracted statement from the supplied page." : "";
+      if (signal !== "indeterminate") {
+        return { signal, explanation: `${result?.explanation ?? ""}${scope}`, evidence: result?.evidence ?? [] };
+      }
+
+      let leads: Awaited<ReturnType<typeof jinaWebSearch>> = [];
+      if (jinaApiKey) {
+        try { leads = await jinaWebSearch(claimText, { apiKey: jinaApiKey }); } catch {
+          leads = [];
+        }
+      }
+      const evidence = leads.slice(0, 5).map(item => ({
+        source_id: item.source_id,
+        source_type: item.source_type,
+        title: item.title,
+        url: item.url,
+        excerpt: item.excerpt,
+        published_at: item.published_at
+      }));
+      const explanation = result
+        ? `${result.explanation} General search results are included as leads only; they do not establish whether the claim is true or false.${scope}`
+        : `No published fact-check rating could be retrieved. General search results are included as leads only; they do not establish whether the claim is true or false.${scope}`;
+      return { signal: "indeterminate", explanation, evidence };
+    }
+  };
 }
 
 function defaultEthereumRpcOptions(): OnchainMetricVerifyOptions {
@@ -559,7 +627,10 @@ export function createIntentHandlers(
         ? extractRequestedContent(input, options)
         : contentExtraction(stringInput(input, "source"), options);
     }),
-    CONTENT_VERIFICATION: handler((input) => contentVerification(stringInput(input, "content"), providers.CONTENT_VERIFICATION)),
+    CONTENT_VERIFICATION: handler((input) => contentVerification(
+      stringInput(input, "content"),
+      providers.CONTENT_VERIFICATION ?? defaultContentVerificationOptions()
+    )),
     TEXT_AUTHENTICITY_CHECK: handler((input) => checkTextAuthenticity(stringInput(input, "text"), providers.TEXT_AUTHENTICITY_CHECK)),
     AI_TEXT_DETECTION: handler((input) => detectAiText(stringInput(input, "text"), providers.AI_TEXT_DETECTION ?? defaultAiTextDetectionOptions())),
     DEEPFAKE_DETECTION: handler((input) => detectDeepfake(stringInput(input, "input"), providers.DEEPFAKE_DETECTION)),

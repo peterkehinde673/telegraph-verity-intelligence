@@ -28,8 +28,8 @@ export type OnchainChain = "ethereum" | "polygon" | "arbitrum";
 type OnchainMetric = "balance" | "tx_count";
 
 const ONCHAIN_RPC_TIMEOUT_MS = 2_500;
-const ONCHAIN_CHAINS: Record<OnchainChain, { chainId: bigint; envVar: string; publicRpc: string; fallbackRpc: string }> = {
-  ethereum: { chainId: 1n, envVar: "ETHEREUM_RPC_URL", publicRpc: "https://ethereum-rpc.publicnode.com", fallbackRpc: "https://public.1rpc.io/eth" },
+const ONCHAIN_CHAINS: Record<OnchainChain, { chainId: bigint; envVar: string; publicRpc: string; fallbackRpc: string; additionalRpc?: string }> = {
+  ethereum: { chainId: 1n, envVar: "ETHEREUM_RPC_URL", publicRpc: "https://ethereum-rpc.publicnode.com", fallbackRpc: "https://public.1rpc.io/eth", additionalRpc: "https://cloudflare-eth.com" },
   polygon: { chainId: 137n, envVar: "POLYGON_RPC_URL", publicRpc: "https://polygon-bor-rpc.publicnode.com", fallbackRpc: "https://public.1rpc.io/matic" },
   arbitrum: { chainId: 42161n, envVar: "ARBITRUM_RPC_URL", publicRpc: "https://arbitrum-one-rpc.publicnode.com", fallbackRpc: "https://public.1rpc.io/arb" }
 };
@@ -45,7 +45,8 @@ function rpcUrlsFor(chain: OnchainChain, options: OnchainMetricVerifyOptions): s
   return [...new Set([
     rpcUrlFor(chain, options),
     ONCHAIN_CHAINS[chain].publicRpc,
-    ONCHAIN_CHAINS[chain].fallbackRpc
+    ONCHAIN_CHAINS[chain].fallbackRpc,
+    ...(ONCHAIN_CHAINS[chain].additionalRpc ? [ONCHAIN_CHAINS[chain].additionalRpc] : [])
   ])];
 }
 

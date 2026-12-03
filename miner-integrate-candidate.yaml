@@ -190,6 +190,120 @@ intent_mapping:
         path: answer.reasoning
       sources:
         path: answer.sources
+  RESEARCH_SYNTHESIS_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: RESEARCH_SYNTHESIS_GENERAL
+      question:
+        from: question
+    output:
+      answer:
+        path: answer
+      source_count:
+        path: source_count
+      sources:
+        path: sources
+      brief:
+        path: brief
+  ONCHAIN_METRIC_VERIFY_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: ONCHAIN_METRIC_VERIFY_GENERAL
+      address:
+        from: address
+      block:
+        from: block
+      chain:
+        from: chain
+      metric:
+        from: metric
+    output:
+      balance_gwei:
+        path: answer.balance_gwei
+      address:
+        path: answer.address
+      block:
+        path: answer.block
+      chain:
+        path: answer.chain
+      tx_count:
+        path: answer.tx_count
+  CONTENT_VERIFICATION_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: CONTENT_VERIFICATION_GENERAL
+      content:
+        from: content
+    output:
+      verdict:
+        path: answer.verdict
+      confidence:
+        path: answer.confidence
+      answer:
+        path: answer.answer
+      evidence:
+        path: answer.evidence
+  EMAIL_SECURITY_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: EMAIL_SECURITY_GENERAL
+      domain:
+        from: domain
+      record_type:
+        from: record_type
+    output:
+      lookup_ok:
+        path: answer.lookup_ok
+  CVE_LOOKUP_CVSS:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: CVE_LOOKUP_CVSS
+      cve_id:
+        from: cve_id
+    output:
+      cve_id:
+        path: answer.cve_id
+      cvss_score:
+        path: answer.cvss_score
+      score_version:
+        path: answer.score_version
+      source:
+        path: answer.source
+      retrieved_at:
+        path: answer.retrieved_at
+      severity:
+        path: answer.severity
+      description:
+        path: answer.description
+      published:
+        path: answer.published
+      references:
+        path: answer.references
+  CODE_REVIEW_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: CODE_REVIEW_GENERAL
+      code:
+        from: code
+    output:
+      verdict:
+        path: answer.verdict
+      findings:
+        path: answer.findings
+      summary:
+        path: answer.summary
   SSL_VERIFICATION_CERT:
     endpoint: /v1/intent
     input:
@@ -628,7 +742,20 @@ output_schema:
       type: number
       minimum: 0
       maximum: 10
-      description: CVSS v3 base score returned by CVE_LOOKUP_CVSS on success; unavailable scores are rejected with HTTP 422.
+      description: CVSS v3 base score returned by CVE_LOOKUP_CVSS on success.
+    cve_id:
+      type: string
+      description: CVE identifier returned by NVD.
+    score_version:
+      type: string
+      enum: ["3.0", "3.1"]
+      description: CVSS v3 specification version attached to the NVD score.
+    source:
+      type: string
+      description: Source used for the CVE record, currently NVD.
+    description:
+      type: string
+      description: NVD vulnerability description when published.
     cvss_base_score:
       type: number
       minimum: 0

@@ -350,19 +350,33 @@ function adaptCanonicalResponse(
     const cvss = asRecord(details.cvss) ?? {};
     const score = cvss.base_score;
     const severity = typeof cvss.severity === "string" ? cvss.severity.toUpperCase() : "";
-    const cveId = typeof details.cve_id === "string" ? details.cve_id : "";
+    const requestedId = asRecord(canonicalInput)?.cve_id;
+    const cveId = typeof details.cve_id === "string" ? details.cve_id : typeof requestedId === "string" ? requestedId : "";
     const description = typeof details.description === "string" ? details.description : "";
     const publishedAt = typeof details.published_at === "string" ? details.published_at : "";
     const references = rows(details.references).flatMap((item) => typeof item.url === "string" ? [item.url] : []);
-    if (typeof score !== "number" || !["NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(severity) || !cveId || !description || !Number.isFinite(Date.parse(publishedAt))) {
-      throw new IntentRequestRejectedError("NVD did not provide all required canonical CVE v3.1 fields without deriving severity from the score.");
+    if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 10 || !cveId) {
+      throw new IntentProviderUnavailableError("NVD did not provide the CVE identifier and numeric CVSS v3 base score required by this Intent.");
     }
-    const published = new Date(publishedAt).toISOString().slice(0, 10);
-    if (!Number.isFinite(Date.parse(published)) || new Date(published).toISOString().slice(0, 10) !== published) {
-      throw new IntentRequestRejectedError("NVD returned an invalid CVE publication date.");
-    }
-    const severityValue = severity as "NONE" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-    const answer = { cve_id: cveId, cvss_score: score, severity: severityValue, description: description.slice(0, 1000), published, references };
+    const published = Number.isFinite(Date.parse(publishedAt))
+      ? new Date(publishedAt).toISOString().slice(0, 10)
+      : undefined;
+    const severityValue = (["NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"] as const)
+      .find(value => value === severity) ?? (score === 0 ? "NONE"
+        : score < 4 ? "LOW"
+          : score < 7 ? "MEDIUM"
+            : score < 9 ? "HIGH" : "CRITICAL");
+    const answer = {
+      cve_id: cveId,
+      cvss_score: score,
+      score_version: typeof cvss.version === "string" ? cvss.version : "3.1",
+      source: "NVD",
+      retrieved_at: response.retrieved_at,
+      severity: severityValue,
+      ...(description ? { description: description.slice(0, 1000) } : {}),
+      ...(published ? { published } : {}),
+      references
+    };
     return { ...response, answer, ...answer };
   }
 
@@ -403,7 +417,10 @@ function adaptCanonicalResponse(
 
   if (intent === "CONTENT_VERIFICATION_GENERAL") {
     const signal = answer.signal;
-    const verdict = signal === "verified" ? "Verified" : signal === "mismatch" ? "Unverified" : "Inconclusive";
+    const verdict = signal === "verified" ? "Verified"
+      : signal === "false" ? "False"
+        : signal === "misleading" ? "Misleading"
+          : signal === "mismatch" ? "Unverified" : "Inconclusive";
     const explanation = typeof answer.explanation === "string" ? answer.explanation : "The available evidence did not establish a conclusion.";
     const evidence = [...new Set(response.evidence.map((item) => item.url ?? item.title ?? item.source_id))];
     return {
@@ -776,7 +793,7 @@ export function createIntentRouter(
       const canonicalInputError = resolved.canonicalIntent
         ? validateCanonicalInput(resolved.canonicalIntent, request.input)
         : null;
-      if (canonicalInputError && resolved.canonicalIntent !== "EMAIL_SECURITY_GENERAL") {
+      if (canonicalInputError && !["EMAIL_SECURITY_GENERAL", "CODE_PATCH_VERIFY_GENERAL"].includes(resolved.canonicalIntent ?? "")) {
         throw new IntentRequestRejectedError(canonicalInputError);
       }
 
@@ -792,6 +809,28 @@ export function createIntentRouter(
           answer: { lookup_ok: false },
           evidence: [],
           uncertainty: [{ code: "invalid_dns_request", message: canonicalInputError }],
+          retrieved_at: new Date().toISOString()
+        };
+      } else if (canonicalInputError && resolved.canonicalIntent === "CODE_PATCH_VERIFY_GENERAL") {
+        // A missing or malformed patch reference cannot establish a CI result.
+        // The canonical contract supports neutral, so return that explicit
+        // abstention instead of dropping the request with HTTP 422.
+        result = {
+          intent: resolved.canonicalIntent,
+          verdict: "insufficient_evidence",
+          confidence: 0,
+          answer: {
+            repository: "",
+            commit_sha: "",
+            total_checks: 0,
+            successful: 0,
+            failed: 0,
+            pending: 0,
+            conclusion: "no_checks",
+            checks: []
+          },
+          evidence: [],
+          uncertainty: [{ code: "invalid_patch_request", message: canonicalInputError }],
           retrieved_at: new Date().toISOString()
         };
       } else {
@@ -861,21 +900,30 @@ export function requestToIntentRequest(
   const candidate = body as Record<string, unknown>;
   if (typeof candidate.intent !== "string") return null;
 
+  const namedParameters = Object.fromEntries(
+    Object.entries(candidate).filter(([key]) => !["intent", "input", "params"].includes(key))
+  );
+
+  // Some shared-endpoint callers include their typed fields at the body root
+  // while also sending an empty or legacy `input` object. Preserve both forms
+  // so an empty wrapper cannot erase the selected intent's actual parameters.
+  const inputRecord = asRecord(candidate.input);
+  const paramsRecord = asRecord(candidate.params);
+  if (inputRecord || paramsRecord || Object.keys(namedParameters).length > 0) {
+    return {
+      intent: candidate.intent,
+      input: { ...namedParameters, ...(inputRecord ?? {}), ...(paramsRecord ?? {}) }
+    };
+  }
+
+  // Preserve non-object nested payloads when no named fields accompany them.
+  if (Object.hasOwn(candidate, "params")) {
+    return { intent: candidate.intent, input: candidate.params };
+  }
   if (Object.hasOwn(candidate, "input")) {
     return { intent: candidate.intent, input: candidate.input };
   }
 
-  // Telegraph typed requests use { intent, params }; preserve the parameters
-  // as the handler input so intent adapters can validate/map them explicitly.
-  if (Object.hasOwn(candidate, "params")) {
-    return { intent: candidate.intent, input: candidate.params };
-  }
-
-  // Also accept typed named parameters at the body root. Keep intent out of
-  // the handler payload and retain every named field for contract validation.
-  const namedParameters = Object.fromEntries(
-    Object.entries(candidate).filter(([key]) => key !== "intent")
-  );
   if (Object.keys(namedParameters).length > 0) {
     return { intent: candidate.intent, input: namedParameters };
   }
