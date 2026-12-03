@@ -35,7 +35,7 @@ endpoints:
       answer, evidence, uncertainty, and retrieval timestamp. Evidence gaps return an
       explicit insufficient_evidence envelope when possible; invalid requests that cannot
       be processed return HTTP 422 with an error and message.
-    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
+    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_IP_REPUTATION_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
     content_type: application/json
     params:
       body:
@@ -116,6 +116,10 @@ endpoints:
             type: string
             intents: [THREAT_INTELLIGENCE_INDICATOR]
             description: IP/domain/URL/CVE/hash or threat-actor indicator for threat intelligence. A no-match is scoped to the queried source.
+          - name: ip_address
+            type: string
+            intents: [THREAT_IP_REPUTATION_GENERAL]
+            description: IPv4 or IPv6 address to query against AbuseIPDB. The returned score is a reputation signal, not proof of malicious or benign activity.
           - name: cve_id
             type: string
             intents: [CVE_LOOKUP_CVSS, VULNERABILITY_TRIAGE_GENERAL]
@@ -414,6 +418,43 @@ intent_mapping:
     output:
       cvss_base_score:
         path: answer.cvss_base_score
+  THREAT_IP_REPUTATION_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: THREAT_IP_REPUTATION_GENERAL
+      ip_address:
+        from: ip_address
+    output:
+      ip_address:
+        path: answer.ip_address
+      abuse_confidence_score:
+        path: answer.abuse_confidence_score
+      total_reports:
+        path: answer.total_reports
+      country_code:
+        path: answer.country_code
+      isp:
+        path: answer.isp
+      domain:
+        path: answer.domain
+      is_tor:
+        path: answer.is_tor
+      last_reported_at:
+        path: answer.last_reported_at
+      provider:
+        path: answer.provider
+      verdict:
+        path: verdict
+      confidence:
+        path: confidence
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
 
 input_schema:
   type: object
@@ -446,6 +487,7 @@ input_schema:
         - DNS_RECORD_LOOKUP_GENERAL
         - CODE_REVIEW_GENERAL
         - URL_SAFE_GENERAL
+        - THREAT_IP_REPUTATION_GENERAL
         - THREAT_INTELLIGENCE_INDICATOR
         - PLAGIARISM_DETECTION_GENERAL
         - SECURITY_REVIEW_GENERAL
@@ -526,6 +568,9 @@ input_schema:
     code:
       type: string
       description: CODE_REVIEW_GENERAL inline source, unified diff, or public GitHub pull request or commit URL.
+    ip_address:
+      type: string
+      description: THREAT_IP_REPUTATION_GENERAL IPv4 or IPv6 address.
     comparison_documents:
       type: array
       items:
@@ -737,6 +782,27 @@ output_schema:
     malicious:
       type: boolean
       description: Threat classification where supported. A no-match or unavailable source is not proof that an indicator is benign.
+    abuse_confidence_score:
+      type: number
+      minimum: 0
+      maximum: 100
+      description: AbuseIPDB confidence score for the queried IP.
+    ip_address:
+      type: string
+      description: IPv4 or IPv6 address checked by THREAT_IP_REPUTATION_GENERAL.
+    total_reports:
+      type: integer
+      minimum: 0
+      description: AbuseIPDB report count returned for the queried IP.
+    country_code:
+      type: string
+    isp:
+      type: string
+    is_tor:
+      type: boolean
+    last_reported_at:
+      type: string
+      format: date-time
     certificate_valid:
       type: boolean
       description: SSL_VERIFICATION_CERT result after certificate validation.
@@ -836,6 +902,7 @@ semantics:
     - DNS_RECORD_LOOKUP_GENERAL
     - CODE_REVIEW_GENERAL
     - URL_SAFE_GENERAL
+    - THREAT_IP_REPUTATION_GENERAL
     - THREAT_INTELLIGENCE_INDICATOR
     - PLAGIARISM_DETECTION_GENERAL
     - SECURITY_REVIEW_GENERAL
