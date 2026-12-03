@@ -49,7 +49,10 @@ test("canonical evaluation intents are declared consistently while original mani
   }
 
   const candidate = await readFile("miner-integrate-candidate.yaml", "utf8");
-  const removedUntilSupported = new Set(["AI_TEXT_DETECTION_GENERAL", "MALWARE_DETECTION_HASH"]);
+  const removedUntilSupported = new Set([
+    "AI_TEXT_DETECTION_GENERAL", "MALWARE_DETECTION_HASH", "DEEPFAKE_DETECTION_GENERAL",
+    "MEDIA_AUTHENTICITY_CHECK_GENERAL", "THREAT_IP_REPUTATION_GENERAL", "SLA_COMPLIANCE_GENERAL"
+  ]);
   const candidateExpected = [...new Set(Object.values(TELEGRAPH_CANONICAL_NAME))]
     .filter(intent => !removedUntilSupported.has(intent))
     .sort();
@@ -71,12 +74,22 @@ test("canonical evaluation intents are declared consistently while original mani
   for (const intent of [
     "CODE_PATCH_VERIFY_GENERAL", "CVE_LOOKUP_CVSS", "CONTENT_VERIFICATION_GENERAL",
     "CODE_REVIEW_GENERAL", "EMAIL_SECURITY_GENERAL", "SECURITY_REVIEW_GENERAL",
-    "RESEARCH_SYNTHESIS_GENERAL", "ONCHAIN_METRIC_VERIFY_GENERAL", "VULNERABILITY_TRIAGE_GENERAL"
+    "RESEARCH_SYNTHESIS_GENERAL", "ONCHAIN_METRIC_VERIFY_GENERAL", "VULNERABILITY_TRIAGE_GENERAL",
+    "URL_SCAN_VERDICT"
   ]) {
     assert.ok(mappedIntents.includes(intent), `candidate should map failed intent ${intent}`);
+  }
+  for (const intent of ["DEEPFAKE_DETECTION_GENERAL", "MEDIA_AUTHENTICITY_CHECK_GENERAL", "THREAT_IP_REPUTATION_GENERAL", "SLA_COMPLIANCE_GENERAL"]) {
+    assert.equal(mappedIntents.includes(intent), false, `candidate must omit unsupported intent ${intent}`);
   }
   const cveMapping = mappingFor("CVE_LOOKUP_CVSS");
   for (const field of ["cve_id", "cvss_score", "score_version", "source", "retrieved_at", "severity"]) {
     assert.match(cveMapping, new RegExp(`^      ${field}:\\n        path: answer\\.${field}$`, "m"));
   }
+
+  const urlScanMapping = mappingFor("URL_SCAN_VERDICT");
+  for (const field of ["safe", "assessment", "checked_url", "provider", "matches", "detections", "checked_at", "summary"]) {
+    assert.match(urlScanMapping, new RegExp(`^      ${field}:\\n        path: answer\\.${field}$`, "m"));
+  }
+  assert.match(candidate, /no_match means no listing was returned by queried feeds, not that the URL is guaranteed safe/);
 });

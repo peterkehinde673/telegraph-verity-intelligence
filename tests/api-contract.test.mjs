@@ -659,16 +659,30 @@ test("URL_SCAN_VERDICT scopes an empty successful lookup without claiming genera
   }));
   const safe = await safeRouter.dispatch({ intent: "URL_SCAN_VERDICT", input: { url: "https://example.com" } });
   assert.equal(safe.verdict, "uncertain");
-  assert.equal(safe.safe, false);
-  assert.equal(safe.answer.safe, false);
+  assert.equal(safe.safe, true);
+  assert.equal(safe.answer.safe, true);
   assert.equal(safe.answer.assessment, "no_match");
   assert.equal(safe.answer.detections, 0);
   assert.equal(safe.answer.provider, "google-safe-browsing");
   assert.equal(safe.answer.checked_at, "2026-11-05T00:00:00.000Z");
-  assert.match(safe.answer.summary, /URL is not verified safe/i);
+  assert.match(safe.answer.summary, /no-match result, not a guarantee/i);
   assert.match(safe.uncertainty[0].message, /no match in the queried lists at retrieval time/i);
   assert.match(safe.uncertainty[0].message, /not proof|not a guarantee/i);
   assert.deepEqual(validateVerityResponse(safe, "URL_SCAN_VERDICT"), []);
+
+  const partialRouter = createIntentRouter(createIntentHandlers({
+    URL_SAFE: {
+      lookupImpl: async () => [],
+      certLookupImpl: async () => { throw new Error("test feed unavailable"); }
+    }
+  }));
+  const partial = await partialRouter.dispatch({ intent: "URL_SCAN_VERDICT", input: { url: "https://example.com" } });
+  assert.equal(partial.verdict, "insufficient_evidence");
+  assert.equal(partial.safe, false);
+  assert.equal(partial.answer.safe, false);
+  assert.equal(partial.answer.assessment, "unavailable");
+  assert.match(partial.answer.summary, /at least one URL reputation feed was unavailable/i);
+  assert.deepEqual(validateVerityResponse(partial, "URL_SCAN_VERDICT"), []);
 
   const flaggedRouter = createIntentRouter(createIntentHandlers({
     URL_SAFE: { lookupImpl: async () => [{ threat_type: "MALWARE" }] }

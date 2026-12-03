@@ -35,7 +35,7 @@ endpoints:
       answer, evidence, uncertainty, and retrieval timestamp. Evidence gaps return an
       explicit insufficient_evidence envelope when possible; invalid requests that cannot
       be processed return HTTP 422 with an error and message.
-    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, SLA_COMPLIANCE_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_IP_REPUTATION_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
+    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
     content_type: application/json
     params:
       body:
@@ -84,14 +84,6 @@ endpoints:
             type: string
             intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
             description: Supported metrics are balance and tx_count; defaults to balance.
-          - name: service
-            type: string
-            intents: [SLA_COMPLIANCE_GENERAL]
-            description: Service identifier. Historical monitoring source and SLA target are not yet configured; the miner reports unavailable rather than inventing metrics.
-          - name: period
-            type: string
-            intents: [SLA_COMPLIANCE_GENERAL]
-            description: Requested historical time period for SLA assessment.
           - name: content
             type: string
             intents: [CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL]
@@ -100,10 +92,6 @@ endpoints:
             type: string
             intents: [CONTENT_EXTRACTION_GENERAL]
             description: Explicit field labels to extract from supplied content.
-          - name: media_url
-            type: string
-            intents: [DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL]
-            description: Public media URL to submit to the configured verifier.
           - name: image_url
             type: string
             intents: [IMAGE_VERIFICATION_GENERAL]
@@ -144,10 +132,6 @@ endpoints:
             type: string
             intents: [CODE_REVIEW_GENERAL]
             description: Inline source code or a unified diff, or a public GitHub pull request or commit URL. Reviews added diff lines with bounded local static heuristics; inaccessible links are reported as unreviewed.
-          - name: ip_address
-            type: string
-            intents: [THREAT_IP_REPUTATION_GENERAL]
-            description: IPv4 or IPv6 address to query against the configured IP reputation source.
           - name: comparison_documents
             type: array
             intents: [PLAGIARISM_DETECTION_GENERAL]
@@ -315,6 +299,31 @@ intent_mapping:
     output:
       certificate_valid:
         path: answer.certificate_valid
+  URL_SCAN_VERDICT:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: URL_SCAN_VERDICT
+      url:
+        from: url
+    output:
+      safe:
+        path: answer.safe
+      assessment:
+        path: answer.assessment
+      checked_url:
+        path: answer.checked_url
+      provider:
+        path: answer.provider
+      matches:
+        path: answer.matches
+      detections:
+        path: answer.detections
+      checked_at:
+        path: answer.checked_at
+      summary:
+        path: answer.summary
   SECURITY_REVIEW_GENERAL:
     endpoint: /v1/intent
     input:
@@ -395,13 +404,10 @@ input_schema:
         - TWITTER_SEARCH_GENERAL
         - SENTIMENT_ANALYSIS_GENERAL
         - ONCHAIN_METRIC_VERIFY_GENERAL
-        - SLA_COMPLIANCE_GENERAL
         - ACADEMIC_SEARCH_GENERAL
         - CONTENT_EXTRACTION_GENERAL
         - CONTENT_VERIFICATION_GENERAL
         - TEXT_AUTHENTICITY_CHECK_GENERAL
-        - DEEPFAKE_DETECTION_GENERAL
-        - MEDIA_AUTHENTICITY_CHECK_GENERAL
         - IMAGE_VERIFICATION_GENERAL
         - VIDEO_VERIFICATION_GENERAL
         - CONTENT_MODERATION_GENERAL
@@ -412,7 +418,6 @@ input_schema:
         - DNS_RECORD_LOOKUP_GENERAL
         - CODE_REVIEW_GENERAL
         - URL_SAFE_GENERAL
-        - THREAT_IP_REPUTATION_GENERAL
         - THREAT_INTELLIGENCE_INDICATOR
         - PLAGIARISM_DETECTION_GENERAL
         - SECURITY_REVIEW_GENERAL
@@ -456,21 +461,12 @@ input_schema:
       enum: [balance, tx_count]
       default: balance
       description: ONCHAIN_METRIC_VERIFY_GENERAL metric. Defaults to balance.
-    service:
-      type: string
-      description: SLA_COMPLIANCE_GENERAL service identifier.
-    period:
-      type: string
-      description: SLA_COMPLIANCE_GENERAL historical time period.
     content:
       type: string
       description: Content or URL for content extraction, or text for content verification.
     fields:
       type: string
       description: CONTENT_EXTRACTION_GENERAL requested literal field labels.
-    media_url:
-      type: string
-      format: uri
     image_url:
       type: string
       format: uri
@@ -502,9 +498,6 @@ input_schema:
     code:
       type: string
       description: CODE_REVIEW_GENERAL inline source, unified diff, or public GitHub pull request or commit URL.
-    ip_address:
-      type: string
-      description: THREAT_IP_REPUTATION_GENERAL IPv4 or IPv6 address.
     comparison_documents:
       type: array
       items:
@@ -651,7 +644,7 @@ output_schema:
     assessment:
       type: string
       enum: [flagged, no_match, unavailable, inconclusive, invalid_or_unsupported]
-      description: Scoped URL reputation outcome. no_match means no listing was returned by the queried feeds, not that the URL is safe.
+      description: Scoped URL reputation state. no_match means no listing was returned by queried feeds, not that the URL is guaranteed safe.
     checked_url:
       type: string
       format: uri
@@ -737,7 +730,7 @@ output_schema:
       description: Returned DNS record values for the requested RR type or policy alias.
     safe:
       type: boolean
-      description: Conservative URL_SCAN_VERDICT or URL_SAFE_GENERAL status. false means the URL is not verified safe; assessment distinguishes a feed match, no-match, or unavailable result.
+      description: URL_SCAN_VERDICT scored boolean. true means no threat match was returned by all feeds that completed successfully at lookup time; this is not a guarantee the URL is harmless. assessment distinguishes no-match, flagged, and unavailable outcomes.
     cvss_score:
       type: number
       minimum: 0
@@ -791,13 +784,10 @@ semantics:
     - TWITTER_SEARCH_GENERAL
     - SENTIMENT_ANALYSIS_GENERAL
     - ONCHAIN_METRIC_VERIFY_GENERAL
-    - SLA_COMPLIANCE_GENERAL
     - ACADEMIC_SEARCH_GENERAL
     - CONTENT_EXTRACTION_GENERAL
     - CONTENT_VERIFICATION_GENERAL
     - TEXT_AUTHENTICITY_CHECK_GENERAL
-    - DEEPFAKE_DETECTION_GENERAL
-    - MEDIA_AUTHENTICITY_CHECK_GENERAL
     - IMAGE_VERIFICATION_GENERAL
     - VIDEO_VERIFICATION_GENERAL
     - CONTENT_MODERATION_GENERAL
@@ -808,7 +798,6 @@ semantics:
     - DNS_RECORD_LOOKUP_GENERAL
     - CODE_REVIEW_GENERAL
     - URL_SAFE_GENERAL
-    - THREAT_IP_REPUTATION_GENERAL
     - THREAT_INTELLIGENCE_INDICATOR
     - PLAGIARISM_DETECTION_GENERAL
     - SECURITY_REVIEW_GENERAL
