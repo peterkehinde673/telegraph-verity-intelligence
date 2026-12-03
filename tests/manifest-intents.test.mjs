@@ -54,4 +54,29 @@ test("canonical evaluation intents are declared consistently while original mani
     .filter(intent => !removedUntilSupported.has(intent))
     .sort();
   for (const list of manifestIntentLists(candidate)) assert.deepEqual([...list].sort(), candidateExpected);
+
+  const mappingStart = candidate.indexOf("intent_mapping:\n");
+  assert.notEqual(mappingStart, -1, "candidate should declare canonical intent mappings");
+  const mappingTail = candidate.slice(mappingStart + "intent_mapping:\n".length);
+  const mappingEnd = mappingTail.search(/\n(?=[a-zA-Z_][a-zA-Z0-9_-]*:)/);
+  const mappingBlock = mappingTail.slice(0, mappingEnd < 0 ? undefined : mappingEnd);
+  const mappedIntents = [...mappingBlock.matchAll(/^  ([A-Z0-9_]+):$/gm)].map(match => match[1]);
+  const mappingFor = intent => {
+    const start = mappingBlock.indexOf(`  ${intent}:\n`);
+    assert.notEqual(start, -1, `candidate should define ${intent}`);
+    const rest = mappingBlock.slice(start);
+    const next = rest.slice(1).search(/\n  [A-Z0-9_]+:\n/);
+    return rest.slice(0, next < 0 ? undefined : next + 1);
+  };
+  for (const intent of [
+    "CODE_PATCH_VERIFY_GENERAL", "CVE_LOOKUP_CVSS", "CONTENT_VERIFICATION_GENERAL",
+    "CODE_REVIEW_GENERAL", "EMAIL_SECURITY_GENERAL", "SECURITY_REVIEW_GENERAL",
+    "RESEARCH_SYNTHESIS_GENERAL", "ONCHAIN_METRIC_VERIFY_GENERAL", "VULNERABILITY_TRIAGE_GENERAL"
+  ]) {
+    assert.ok(mappedIntents.includes(intent), `candidate should map failed intent ${intent}`);
+  }
+  const cveMapping = mappingFor("CVE_LOOKUP_CVSS");
+  for (const field of ["cve_id", "cvss_score", "score_version", "source", "retrieved_at", "severity"]) {
+    assert.match(cveMapping, new RegExp(`^      ${field}:\\n        path: answer\\.${field}$`, "m"));
+  }
 });

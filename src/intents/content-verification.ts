@@ -1,7 +1,7 @@
 import type { VerityResponse } from "../contracts/verity-response.js";
 import { normalizeEvidence } from "../evidence/normalize.js";
 
-export type ContentVerificationSignal = "verified" | "mismatch" | "indeterminate";
+export type ContentVerificationSignal = "verified" | "mismatch" | "misleading" | "false" | "indeterminate";
 
 export interface ContentVerificationAnswer {
   signal: ContentVerificationSignal;

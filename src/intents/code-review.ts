@@ -68,6 +68,90 @@ const RULES: Array<{
     recommendation: "Avoid shell command construction; use a fixed executable with validated argument arrays and strict allow-lists."
   },
   {
+    id: "request-derived-ssrf-target",
+    severity: "high",
+    pattern: /\b(?:fetch|axios\.(?:get|post|put|delete)|got|request)\s*\(\s*(?:req|request)\.(?:body|query|params)\b/i,
+    message: "A network request target appears to come directly from caller-controlled input, which can enable server-side request forgery.",
+    recommendation: "Resolve destinations through an allow-list, reject private and link-local addresses after DNS resolution, and revalidate each redirect."
+  },
+  {
+    id: "request-derived-file-path",
+    severity: "high",
+    pattern: /\b(?:readFile|readFileSync|writeFile|writeFileSync|createReadStream|createWriteStream|sendFile)\s*\([^\n]*(?:req|request)\.(?:body|query|params)/i,
+    message: "A file path appears to include caller-controlled input and may permit path traversal.",
+    recommendation: "Resolve paths under a fixed base directory, canonicalize them, and verify the final path remains within that directory."
+  },
+  {
+    id: "unvalidated-open-redirect",
+    severity: "medium",
+    pattern: /\b(?:res|response)\.redirect\s*\(\s*(?:req|request)\.(?:body|query|params)/i,
+    message: "A redirect destination appears to come directly from caller-controlled input.",
+    recommendation: "Use relative paths or validate redirect destinations against an explicit trusted-origin allow-list."
+  },
+  {
+    id: "insecure-cookie-flags",
+    severity: "medium",
+    pattern: /\b(?:httpOnly|secure)\s*:\s*false\b/i,
+    message: "A cookie security flag is explicitly disabled.",
+    recommendation: "Enable HttpOnly and Secure for session cookies, and use an appropriate SameSite policy."
+  },
+  {
+    id: "jwt-unverified-decode",
+    severity: "high",
+    pattern: /\b(?:jwt|jsonwebtoken)\.decode\s*\(/i,
+    message: "A JWT is decoded without cryptographic signature verification in this call.",
+    recommendation: "Use signature verification with an explicit algorithm allow-list and validate issuer, audience, expiry, and relevant claims before trusting token data."
+  },
+  {
+    id: "jwt-none-algorithm",
+    severity: "high",
+    pattern: /\balgorithms\s*:\s*\[\s*["']none["']/i,
+    message: "The JWT verifier appears to allow the unsigned `none` algorithm.",
+    recommendation: "Remove `none` and allow only the specific signature algorithms required by the trusted issuer."
+  },
+  {
+    id: "credential-logging",
+    severity: "high",
+    pattern: /\bconsole\.(?:log|info|debug|warn|error)\s*\([^\n]*(?:password|secret|api[_-]?key|access[_-]?token|authorization)/i,
+    message: "A log statement may expose credentials or authentication material.",
+    recommendation: "Remove sensitive values from logs and apply structured redaction before sending diagnostic data to a logging service."
+  },
+  {
+    id: "dangerous-yaml-load",
+    severity: "high",
+    pattern: /\byaml\.load\s*\(/i,
+    message: "YAML is loaded through a potentially unsafe deserialization API.",
+    recommendation: "Use a safe parser mode and restrict supported tags and object construction for untrusted YAML."
+  },
+  {
+    id: "nosql-operator-from-input",
+    severity: "high",
+    pattern: /\b(?:find|findOne|updateOne|deleteOne)\s*\(\s*\{[^\n]*(?:req|request)\.(?:body|query|params)/i,
+    message: "A database filter appears to include an unvalidated request object, which may permit NoSQL operator injection.",
+    recommendation: "Build filters from validated scalar fields and reject operator-shaped user values before querying."
+  },
+  {
+    id: "template-render-untrusted-html",
+    severity: "high",
+    pattern: /\b(?:dangerouslySetInnerHTML|v-html)\b/,
+    message: "A framework escape hatch inserts HTML without normal output escaping.",
+    recommendation: "Avoid raw HTML rendering for untrusted content; sanitize with a vetted allow-list sanitizer when HTML is required."
+  },
+  {
+    id: "weak-password-hash",
+    severity: "high",
+    pattern: /(?:createHash\s*\(\s*["'](?:md5|sha1)["']\s*\)|\b(?:md5|sha1)\s*\()[^\n]*(?:password|credential)/i,
+    message: "A fast legacy hash appears to be used for password or credential material.",
+    recommendation: "Use a password-hashing function designed for this purpose, such as Argon2id, scrypt, or bcrypt with an appropriate cost."
+  },
+  {
+    id: "unrestricted-cors-origin",
+    severity: "medium",
+    pattern: /\b(?:Access-Control-Allow-Origin|origin)\s*[:=]\s*["']\*["']/i,
+    message: "The configuration allows requests from every origin; this may expose browser-accessible APIs to untrusted sites.",
+    recommendation: "Restrict allowed origins to the specific sites that need access, especially when credentials are enabled."
+  },
+  {
     id: "dom-html-injection",
     severity: "high",
     pattern: /\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(/,

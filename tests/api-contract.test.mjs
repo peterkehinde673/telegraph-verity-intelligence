@@ -42,6 +42,24 @@ test("HTTP request contract collects named root-level typed parameters", () => {
   });
 });
 
+test("HTTP request contract keeps root parameters when shared callers also send nested wrappers", () => {
+  const address = `0x${"1".repeat(40)}`;
+  const cases = [
+    [{ intent: "SECURITY_REVIEW_GENERAL", input: {}, target: "package: npm/lodash@4.17.20" }, { target: "package: npm/lodash@4.17.20" }],
+    [{ intent: "ONCHAIN_METRIC_VERIFY_GENERAL", params: { block: 100 }, input: { metric: "balance" }, address }, { address, metric: "balance", block: 100 }],
+    [{ intent: "CODE_PATCH_VERIFY_GENERAL", input: {}, patch: "owner/repo@abcdef0123456789" }, { patch: "owner/repo@abcdef0123456789" }],
+    [{ intent: "CVE_LOOKUP_CVSS", input: {}, cve_id: "CVE-2024-12345" }, { cve_id: "CVE-2024-12345" }],
+    [{ intent: "VULNERABILITY_TRIAGE_GENERAL", params: {}, cve_id: "CVE-2024-12345" }, { cve_id: "CVE-2024-12345" }],
+    [{ intent: "CONTENT_VERIFICATION_GENERAL", input: {}, content: "A factual claim." }, { content: "A factual claim." }],
+    [{ intent: "CODE_REVIEW_GENERAL", params: {}, code: "return input;" }, { code: "return input;" }],
+    [{ intent: "EMAIL_SECURITY_GENERAL", input: {}, domain: "example.com", record_type: "MX" }, { domain: "example.com", record_type: "MX" }],
+    [{ intent: "RESEARCH_SYNTHESIS_GENERAL", input: {}, question: "What happened?" }, { question: "What happened?" }]
+  ];
+  for (const [body, expectedInput] of cases) {
+    assert.deepEqual(requestToIntentRequest(body), { intent: body.intent, input: expectedInput });
+  }
+});
+
 test("canonical request routes to its local handler and adapts its request field", async () => {
   let received;
   const router = createIntentRouter({
@@ -128,7 +146,7 @@ test("every registered canonical name resolves to an explicit local handler", as
     let response = null;
     try { response = await router.dispatch({ intent, input: inputs[intent] ?? { probe: intent } }); }
     catch (error) {
-      assert.equal(error.name, "IntentRequestRejectedError", `${intent} should fail only through an explicit compatibility guard`);
+      assert.ok(["IntentRequestRejectedError", "IntentProviderUnavailableError"].includes(error.name), `${intent} should fail only through an explicit request or provider guard`);
     }
     assert.ok(invoked.has(intent) || response, `${intent} should resolve to a handler`);
     if (response) assert.equal(response.intent, intent);
@@ -853,6 +871,17 @@ test("CODE_PATCH_VERIFY_GENERAL returns a schema-valid neutral result for unsupp
   assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
 });
 
+test("CODE_PATCH_VERIFY_GENERAL returns neutral when shared-call parameters are missing", async () => {
+  const result = await createIntentRouter(createIntentHandlers()).dispatch({
+    intent: "CODE_PATCH_VERIFY_GENERAL",
+    input: {}
+  });
+  assert.equal(result.answer.conclusion, "neutral");
+  assert.equal(result.answer.passed, false);
+  assert.ok(result.uncertainty.some(item => item.code === "invalid_patch_request"));
+  assert.deepEqual(validateVerityResponse(result, "CODE_PATCH_VERIFY_GENERAL"), []);
+});
+
 test("SECURITY_REVIEW_GENERAL serves exact package lookups and keeps OSV outages inconclusive", async () => {
   const noMatchRouter = createIntentRouter({ SECURITY_REVIEW: input => reviewSecurity(input, {
     fetch: async () => new Response(JSON.stringify({}), { status: 200 })
@@ -991,6 +1020,25 @@ test("canonical code review maps static findings without claiming approval on a 
   assert.equal(noMatches.answer.verdict, "Comment");
   assert.match(noMatches.summary, /not an approval/i);
   assert.deepEqual(validateVerityResponse(noMatches, "CODE_REVIEW_GENERAL"), []);
+});
+
+test("canonical code review detects request-derived network and file targets plus insecure cookie flags", async () => {
+  const router = createIntentRouter(createIntentHandlers());
+  const cases = [
+    ["await fetch(req.query.url);", "request-derived-ssrf-target", "high"],
+    ["readFile(req.params.path);", "request-derived-file-path", "high"],
+    ["res.cookie('session', token, { httpOnly: false, secure: false });", "insecure-cookie-flags", "medium"],
+    ["const claims = jwt.decode(token);", "jwt-unverified-decode", "high"],
+    ["return <div dangerouslySetInnerHTML={{ __html: userInput }} />;", "template-render-untrusted-html", "high"]
+  ];
+  for (const [code, expectedRule, expectedSeverity] of cases) {
+    const result = await router.dispatch({ intent: "CODE_REVIEW_GENERAL", input: { code } });
+    const finding = result.findings.find(item => item.rule_id === expectedRule);
+    assert.ok(finding, `${expectedRule} should be reported`);
+    assert.equal(finding.severity, expectedSeverity);
+    assert.equal(result.answer.verdict, "Request changes");
+    assert.deepEqual(validateVerityResponse(result, "CODE_REVIEW_GENERAL"), []);
+  }
 });
 
 test("canonical code review fetches public GitHub changes and reports unavailable links honestly", async () => {

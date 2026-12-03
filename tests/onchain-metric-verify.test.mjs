@@ -289,6 +289,26 @@ test("balance lookup reaches the second public RPC if the configured and primary
   assert.match(result.evidence[0].excerpt, /RPC node: public\.1rpc\.io/);
 });
 
+test("Ethereum balance lookup reaches Cloudflare's public RPC after earlier endpoints fail", async () => {
+  const hosts = [];
+  const result = await onchainBalanceVerify({ address: `0x${"3".repeat(40)}`, block: 456 }, {
+    rpcUrl: "https://configured-rpc.example.test",
+    fetchImpl: async (url, options) => {
+      const host = new URL(String(url)).hostname;
+      const body = JSON.parse(options.body);
+      hosts.push(host);
+      if (host !== "cloudflare-eth.com") throw new Error("provider unavailable");
+      return body.method === "eth_chainId" ? jsonResponse("0x1", body.id) : jsonResponse("0x3b9aca00", body.id);
+    }
+  });
+  assert.equal(result.verdict, "confirmed");
+  assert.equal(result.answer.balance_gwei, 1);
+  assert.ok(hosts.includes("ethereum-rpc.publicnode.com"));
+  assert.ok(hosts.includes("public.1rpc.io"));
+  assert.ok(hosts.includes("cloudflare-eth.com"));
+  assert.match(result.evidence[0].excerpt, /RPC node: cloudflare-eth\.com/);
+});
+
 test("on-chain RPC exhaustion returns unavailable evidence without fabricating a score value", async () => {
   const result = await onchainBalanceVerify({ address: `0x${"1".repeat(40)}`, block: 123 }, {
     fetchImpl: async () => { throw new Error("provider is unavailable"); }

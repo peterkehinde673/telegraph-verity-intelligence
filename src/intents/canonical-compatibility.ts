@@ -166,20 +166,25 @@ function lookupThreatActor(indicator: string): VerityResponse<CanonicalThreatAns
 function emptyScoreResponse<T extends CanonicalCveAnswer | CanonicalVulnerabilityAnswer>(
   intent: "CVE_LOOKUP_CVSS" | "VULNERABILITY_TRIAGE_GENERAL",
   field: "cvss_score" | "cvss_base_score",
-  result: VerityResponse<CveLookupAnswer>
+  result: VerityResponse<CveLookupAnswer>,
+  expectedVersion: "3" | "3.1"
 ): VerityResponse<T> {
-  const score = result.answer.cvss?.version === "3.1" ? result.answer.cvss.base_score : undefined;
+  const supportedVersion = result.answer.cvss?.version === "3.1" ||
+    (expectedVersion === "3" && result.answer.cvss?.version === "3.0");
+  const score = supportedVersion ? result.answer.cvss?.base_score : undefined;
   const hasScore = typeof score === "number" && Number.isFinite(score) && score >= 0 && score <= 10;
   const missingScoreOnRecord = !hasScore && result.verdict === "confirmed";
   const uncertainty = !missingScoreOnRecord ? result.uncertainty : [
     ...result.uncertainty,
     ...(result.uncertainty.some(item => item.code === "cvss_unavailable") ? [] : [{
-      code: "cvss_v31_unavailable",
-      message: "NVD did not provide a usable CVSS v3.1 base score for this CVE."
+      code: expectedVersion === "3.1" ? "cvss_v31_unavailable" : "cvss_v3_unavailable",
+      message: expectedVersion === "3.1"
+        ? "NVD did not provide a usable CVSS v3.1 base score for this CVE."
+        : "NVD did not provide a usable CVSS v3 base score for this CVE."
     }])
   ];
   // The canonical CVSS intents require a numeric score for a scored answer.
-  // A valid CVE with no v3.1 score (or no NVD record) cannot satisfy that
+  // A valid CVE with no requested CVSS version (or no NVD record) cannot satisfy that
   // contract; return an explicit abstention rather than a not_found envelope
   // that the response validator would reject for its missing score.
   const abstentionVerdict = result.verdict === "rejected" ? "rejected" : "insufficient_evidence";
@@ -198,16 +203,17 @@ function emptyScoreResponse<T extends CanonicalCveAnswer | CanonicalVulnerabilit
 async function lookupCanonicalCvss(
   intent: "CVE_LOOKUP_CVSS" | "VULNERABILITY_TRIAGE_GENERAL",
   field: "cvss_score" | "cvss_base_score",
+  cvssVersion: "3" | "3.1",
   input: unknown,
   options: CveLookupOptions = {}
 ): Promise<VerityResponse<CanonicalCveAnswer | CanonicalVulnerabilityAnswer>> {
   const value = record(input);
   const result = await lookupCve(typeof value.cve_id === "string" ? value.cve_id : "", {
     ...options,
-    cvssVersion: "3.1",
+    cvssVersion,
     includeKev: false
   });
-  const response = emptyScoreResponse(intent, field, result);
+  const response = emptyScoreResponse(intent, field, result, cvssVersion);
   if (response.verdict === "rejected") {
     throw new IntentRequestRejectedError(response.uncertainty[0]?.message ?? "A reliable CVSS v3.1 score is unavailable.");
   }
@@ -215,11 +221,11 @@ async function lookupCanonicalCvss(
 }
 
 export function cveLookupCvss(input: unknown, options?: CveLookupOptions): Promise<VerityResponse<CanonicalCveAnswer>> {
-  return lookupCanonicalCvss("CVE_LOOKUP_CVSS", "cvss_score", input, options) as Promise<VerityResponse<CanonicalCveAnswer>>;
+  return lookupCanonicalCvss("CVE_LOOKUP_CVSS", "cvss_score", "3", input, options) as Promise<VerityResponse<CanonicalCveAnswer>>;
 }
 
 export function vulnerabilityTriageGeneral(input: unknown, options?: CveLookupOptions): Promise<VerityResponse<CanonicalVulnerabilityAnswer>> {
-  return lookupCanonicalCvss("VULNERABILITY_TRIAGE_GENERAL", "cvss_base_score", input, options) as Promise<VerityResponse<CanonicalVulnerabilityAnswer>>;
+  return lookupCanonicalCvss("VULNERABILITY_TRIAGE_GENERAL", "cvss_base_score", "3.1", input, options) as Promise<VerityResponse<CanonicalVulnerabilityAnswer>>;
 }
 
 export async function threatIntelligenceIndicator(
