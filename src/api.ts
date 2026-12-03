@@ -646,30 +646,41 @@ function adaptCanonicalResponse(
       };
     }
     if (response.verdict === "not_found" && matches.length === 0) {
-      const message = `No match in the queried lists at retrieval time (${provider}). This is not proof that the URL is safe or harmless.`;
+      const partialFailure = response.uncertainty.some(item => item.code === "partial_feed_unavailable");
+      const safe = !partialFailure;
+      const message = partialFailure
+        ? `At least one configured reputation feed was unavailable. No match in the remaining queried list(s) (${provider}) does not establish that the URL is safe.`
+        : `No match in the queried lists at retrieval time (${provider}). This is not proof that the URL is safe or harmless.`;
       return {
         ...response,
-        verdict: "uncertain",
+        verdict: partialFailure ? "insufficient_evidence" : "uncertain",
         confidence: 0,
         answer: {
-          safe: false,
-          assessment: "no_match",
+          safe,
+          assessment: partialFailure ? "unavailable" : "no_match",
           checked_url: url,
           provider,
           matches,
           detections: 0,
           checked_at: response.retrieved_at,
-          summary: `No match was found in the checked URL reputation feeds (${provider}) at retrieval time. The URL is not verified safe.`
+          summary: partialFailure
+            ? `At least one URL reputation feed was unavailable. No match in the remaining checked feeds (${provider}) does not establish that the URL is safe.`
+            : `No match was found in the checked URL reputation feeds (${provider}) at retrieval time. This is a no-match result, not a guarantee that the URL is safe.`
         },
         details: {
           provider,
           checked_url: url,
           matches,
-          assessment: "no_match_on_checked_lists",
-          scope: `No match in the checked feeds (${provider}) at retrieval time; no safety guarantee is made.`
+          assessment: partialFailure ? "partial_lookup_unavailable" : "no_match_on_checked_lists",
+          scope: partialFailure
+            ? `At least one configured feed was unavailable; no match in the remaining feed(s) (${provider}) is inconclusive.`
+            : `No match in the checked feeds (${provider}) at retrieval time; no safety guarantee is made.`
         },
-        uncertainty: [{ code: "feed_non_match_not_a_guarantee", message }],
-        safe: false
+        uncertainty: [
+          { code: partialFailure ? "partial_feed_no_match" : "feed_non_match_not_a_guarantee", message },
+          ...response.uncertainty.filter(item => item.code !== "feed_non_match_is_not_a_guarantee")
+        ],
+        safe
       };
     }
     if (response.verdict === "insufficient_evidence" || matches.length === 0) {
