@@ -178,6 +178,35 @@ intent_mapping:
         path: answer.reasoning
       sources:
         path: answer.sources
+  TWITTER_SEARCH_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: TWITTER_SEARCH_GENERAL
+      query:
+        from: query
+    output:
+      answer:
+        path: answer
+      posts:
+        path: posts
+      authors:
+        path: authors
+      urls:
+        path: urls
+      brief:
+        path: brief
+      verdict:
+        path: verdict
+      confidence:
+        path: confidence
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
   RESEARCH_SYNTHESIS_GENERAL:
     endpoint: /v1/intent
     input:

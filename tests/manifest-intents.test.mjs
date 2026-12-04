@@ -75,7 +75,7 @@ test("canonical evaluation intents are declared consistently while original mani
     "CODE_PATCH_VERIFY_GENERAL", "CVE_LOOKUP_CVSS", "CONTENT_VERIFICATION_GENERAL",
     "CODE_REVIEW_GENERAL", "EMAIL_SECURITY_GENERAL", "SECURITY_REVIEW_GENERAL",
     "RESEARCH_SYNTHESIS_GENERAL", "ONCHAIN_METRIC_VERIFY_GENERAL", "VULNERABILITY_TRIAGE_GENERAL",
-    "URL_SCAN_VERDICT", "THREAT_IP_REPUTATION_GENERAL"
+    "URL_SCAN_VERDICT", "THREAT_IP_REPUTATION_GENERAL", "TWITTER_SEARCH_GENERAL"
   ]) {
     assert.ok(mappedIntents.includes(intent), `candidate should map failed intent ${intent}`);
   }
@@ -90,6 +90,12 @@ test("canonical evaluation intents are declared consistently while original mani
   const urlScanMapping = mappingFor("URL_SCAN_VERDICT");
   for (const field of ["safe", "assessment", "checked_url", "provider", "matches", "detections", "checked_at", "summary"]) {
     assert.match(urlScanMapping, new RegExp(`^      ${field}:\\n        path: answer\\.${field}$`, "m"));
+  }
+  const twitterMapping = mappingFor("TWITTER_SEARCH_GENERAL");
+  assert.match(twitterMapping, /^      query:\n        from: query$/m);
+  for (const field of ["answer", "posts", "authors", "urls", "brief", "verdict", "confidence", "evidence", "uncertainty", "retrieved_at"]) {
+    assert.match(twitterMapping, new RegExp(`^      ${field}:\\n        path: ${field === "answer" ? "answer" : field}$`, "m"));
+    assert.match(candidate, new RegExp(`^    ${field}:`, "m"), `candidate output schema must document ${field}`);
   }
   const ipReputationMapping = mappingFor("THREAT_IP_REPUTATION_GENERAL");
   for (const field of ["ip_address", "abuse_confidence_score", "total_reports", "provider", "evidence", "uncertainty", "retrieved_at"]) {
