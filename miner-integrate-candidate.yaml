@@ -35,7 +35,7 @@ endpoints:
       answer, evidence, uncertainty, and retrieval timestamp. Evidence gaps return an
       explicit insufficient_evidence envelope when possible; invalid requests that cannot
       be processed return HTTP 422 with an error and message.
-    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_IP_REPUTATION_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
+    intents: [FACT_CHECK_GENERAL, RESEARCH_QUERY_GENERAL, RESEARCH_SYNTHESIS_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL, WEB_SEARCH_GENERAL, TWITTER_SEARCH_GENERAL, SENTIMENT_ANALYSIS_GENERAL, ONCHAIN_METRIC_VERIFY_GENERAL, SLA_COMPLIANCE_GENERAL, ACADEMIC_SEARCH_GENERAL, CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, AI_TEXT_DETECTION_GENERAL, DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL, IMAGE_VERIFICATION_GENERAL, VIDEO_VERIFICATION_GENERAL, CONTENT_MODERATION_GENERAL, URL_SCAN_VERDICT, EMAIL_SECURITY_GENERAL, MALWARE_DETECTION_HASH, CVE_LOOKUP_CVSS, SSL_VERIFICATION_CERT, DNS_RECORD_LOOKUP_GENERAL, CODE_REVIEW_GENERAL, URL_SAFE_GENERAL, THREAT_IP_REPUTATION_GENERAL, THREAT_INTELLIGENCE_INDICATOR, PLAGIARISM_DETECTION_GENERAL, SECURITY_REVIEW_GENERAL, REGRESSION_VERIFY_GENERAL, CODE_PATCH_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL]
     content_type: application/json
     params:
       body:
@@ -66,8 +66,12 @@ endpoints:
             description: Search query for the selected search intent.
           - name: text
             type: string
-            intents: [SENTIMENT_ANALYSIS_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, CONTENT_MODERATION_GENERAL, PLAGIARISM_DETECTION_GENERAL]
-            description: Text analyzed by the selected intent. PLAGIARISM_DETECTION_GENERAL also requires comparison_documents.
+            intents: [SENTIMENT_ANALYSIS_GENERAL, TEXT_AUTHENTICITY_CHECK_GENERAL, AI_TEXT_DETECTION_GENERAL, CONTENT_MODERATION_GENERAL, PLAGIARISM_DETECTION_GENERAL]
+            description: Text analyzed by the selected intent. AI-text detection is probabilistic; PLAGIARISM_DETECTION_GENERAL also requires comparison_documents.
+          - name: media_url
+            type: string
+            intents: [DEEPFAKE_DETECTION_GENERAL, MEDIA_AUTHENTICITY_CHECK_GENERAL]
+            description: Public media reference. The response may be indeterminate when a verifier is unavailable or has no reliable evidence.
           - name: address
             type: string
             intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
@@ -82,8 +86,36 @@ endpoints:
             description: Supported chains are ethereum, polygon, and arbitrum; defaults to ethereum.
           - name: metric
             type: string
-            intents: [ONCHAIN_METRIC_VERIFY_GENERAL]
-            description: Supported metrics are balance and tx_count; defaults to balance.
+            intents: [ONCHAIN_METRIC_VERIFY_GENERAL, SLA_COMPLIANCE_GENERAL]
+            description: ONCHAIN_METRIC_VERIFY_GENERAL supports balance and tx_count; SLA_COMPLIANCE_GENERAL supports uptime.
+          - name: service
+            type: string
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Caller-supplied service label associated with an uptime measurement record.
+          - name: period
+            type: string
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Caller-supplied period label associated with an uptime measurement record.
+          - name: period_start
+            type: string
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Start of the measured period as a UTC ISO 8601 timestamp.
+          - name: period_end
+            type: string
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: End of the measured period as a UTC ISO 8601 timestamp.
+          - name: measured_seconds
+            type: integer
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Total seconds measured across the complete period.
+          - name: downtime_seconds
+            type: integer
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Caller-supplied total downtime seconds within the measured period.
+          - name: target_uptime_percent
+            type: number
+            intents: [SLA_COMPLIANCE_GENERAL]
+            description: Caller-supplied uptime target from 0 to 100 percent.
           - name: content
             type: string
             intents: [CONTENT_EXTRACTION_GENERAL, CONTENT_VERIFICATION_GENERAL]
@@ -114,8 +146,8 @@ endpoints:
             description: DNS type to query. Email Security supports A, AAAA, CAA, CNAME, HTTPS, MX, NAPTR, NS, PTR, SOA, SRV, TLSA, TXT, plus SPF, DMARC, and DKIM policy aliases queried through TXT. lookup_ok means resolution completed; record_exists reports whether the requested record was present. DNS Record Lookup accepts A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV, or PTR.
           - name: indicator
             type: string
-            intents: [THREAT_INTELLIGENCE_INDICATOR]
-            description: IP/domain/URL/CVE/hash or threat-actor indicator for threat intelligence. A no-match is scoped to the queried source.
+            intents: [MALWARE_DETECTION_HASH, THREAT_INTELLIGENCE_INDICATOR]
+            description: File hash for MALWARE_DETECTION_HASH or an IP/domain/URL/CVE/hash/threat-actor indicator for THREAT_INTELLIGENCE_INDICATOR. A no-match is scoped to the queried source and is not proof of benign activity.
           - name: ip_address
             type: string
             intents: [THREAT_IP_REPUTATION_GENERAL]
@@ -161,6 +193,161 @@ endpoints:
 # intent in the body. This prevents a direct request from arriving as only a
 # free-form query that the local router cannot dispatch.
 intent_mapping:
+  AI_TEXT_DETECTION_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: AI_TEXT_DETECTION_GENERAL
+      text:
+        from: text
+    output:
+      signal:
+        path: answer.signal
+      ai_probability:
+        path: answer.ai_probability
+      indicators:
+        path: answer.indicators
+      verdict:
+        path: verdict
+      confidence:
+        path: confidence
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
+  DEEPFAKE_DETECTION_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: DEEPFAKE_DETECTION_GENERAL
+      media_url:
+        from: media_url
+    output:
+      media_type:
+        path: answer.media_type
+      signal:
+        path: answer.signal
+      manipulation_probability:
+        path: answer.manipulation_probability
+      indicators:
+        path: answer.indicators
+      verdict:
+        path: verdict
+      confidence:
+        path: confidence
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
+  MEDIA_AUTHENTICITY_CHECK_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: MEDIA_AUTHENTICITY_CHECK_GENERAL
+      media_url:
+        from: media_url
+    output:
+      media_type:
+        path: answer.media_type
+      signal:
+        path: answer.signal
+      indicators:
+        path: answer.indicators
+      verdict:
+        path: verdict
+      confidence:
+        path: confidence
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
+  MALWARE_DETECTION_HASH:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: MALWARE_DETECTION_HASH
+      indicator:
+        from: indicator
+    output:
+      indicator_type:
+        path: answer.indicator_type
+      indicator:
+        path: answer.indicator
+      known_malicious:
+        path: answer.known_malicious
+      matches:
+        path: answer.matches
+      verdict:
+        path: verdict
+      confidence:
+        path: confidence
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
+  SLA_COMPLIANCE_GENERAL:
+    endpoint: /v1/intent
+    input:
+      intent:
+        from: const
+        value: SLA_COMPLIANCE_GENERAL
+      service:
+        from: service
+      period:
+        from: period
+      metric:
+        from: metric
+      period_start:
+        from: period_start
+      period_end:
+        from: period_end
+      measured_seconds:
+        from: measured_seconds
+      downtime_seconds:
+        from: downtime_seconds
+      target_uptime_percent:
+        from: target_uptime_percent
+    output:
+      metric:
+        path: answer.metric
+      period_start:
+        path: answer.period_start
+      period_end:
+        path: answer.period_end
+      period_seconds:
+        path: answer.period_seconds
+      measured_seconds:
+        path: answer.measured_seconds
+      downtime_seconds:
+        path: answer.downtime_seconds
+      target_uptime_percent:
+        path: answer.target_uptime_percent
+      observed_uptime_percent:
+        path: answer.observed_uptime_percent
+      meets_target:
+        path: answer.meets_target
+      verdict:
+        path: verdict
+      confidence:
+        path: confidence
+      evidence:
+        path: evidence
+      uncertainty:
+        path: uncertainty
+      retrieved_at:
+        path: retrieved_at
   FACT_CHECK_GENERAL:
     endpoint: /v1/intent
     input:
@@ -502,15 +689,20 @@ input_schema:
         - TWITTER_SEARCH_GENERAL
         - SENTIMENT_ANALYSIS_GENERAL
         - ONCHAIN_METRIC_VERIFY_GENERAL
+        - SLA_COMPLIANCE_GENERAL
         - ACADEMIC_SEARCH_GENERAL
         - CONTENT_EXTRACTION_GENERAL
         - CONTENT_VERIFICATION_GENERAL
         - TEXT_AUTHENTICITY_CHECK_GENERAL
+        - AI_TEXT_DETECTION_GENERAL
+        - DEEPFAKE_DETECTION_GENERAL
+        - MEDIA_AUTHENTICITY_CHECK_GENERAL
         - IMAGE_VERIFICATION_GENERAL
         - VIDEO_VERIFICATION_GENERAL
         - CONTENT_MODERATION_GENERAL
         - URL_SCAN_VERDICT
         - EMAIL_SECURITY_GENERAL
+        - MALWARE_DETECTION_HASH
         - CVE_LOOKUP_CVSS
         - SSL_VERIFICATION_CERT
         - DNS_RECORD_LOOKUP_GENERAL
@@ -540,7 +732,11 @@ input_schema:
       description: Search query for news, web, X, or academic search intents.
     text:
       type: string
-      description: Text analyzed by sentiment, authenticity, AI detection, moderation, or plagiarism intents.
+      description: Text analyzed by sentiment, authenticity, AI-text detection, moderation, or plagiarism intents. AI_TEXT_DETECTION_GENERAL accepts at most 256 UTF-8 bytes.
+    media_url:
+      type: string
+      format: uri
+      description: Public media reference for DEEPFAKE_DETECTION_GENERAL or MEDIA_AUTHENTICITY_CHECK_GENERAL.
     address:
       type: string
       pattern: "^0x[0-9a-fA-F]{40}$"
@@ -557,9 +753,36 @@ input_schema:
       description: ONCHAIN_METRIC_VERIFY_GENERAL chain. Defaults to ethereum.
     metric:
       type: string
-      enum: [balance, tx_count]
+      enum: [balance, tx_count, uptime]
       default: balance
-      description: ONCHAIN_METRIC_VERIFY_GENERAL metric. Defaults to balance.
+      description: ONCHAIN_METRIC_VERIFY_GENERAL supports balance and tx_count (default balance); SLA_COMPLIANCE_GENERAL supports uptime.
+    service:
+      type: string
+      description: SLA_COMPLIANCE_GENERAL caller-supplied service label; the uptime calculator does not independently verify monitoring records.
+    period:
+      type: string
+      description: SLA_COMPLIANCE_GENERAL caller-supplied period label.
+    period_start:
+      type: string
+      format: date-time
+      description: SLA_COMPLIANCE_GENERAL start of the measured period in UTC.
+    period_end:
+      type: string
+      format: date-time
+      description: SLA_COMPLIANCE_GENERAL end of the measured period in UTC.
+    measured_seconds:
+      type: integer
+      minimum: 1
+      description: SLA_COMPLIANCE_GENERAL full-period measured seconds.
+    downtime_seconds:
+      type: integer
+      minimum: 0
+      description: SLA_COMPLIANCE_GENERAL caller-supplied downtime within the measured period.
+    target_uptime_percent:
+      type: number
+      minimum: 0
+      maximum: 100
+      description: SLA_COMPLIANCE_GENERAL caller-supplied uptime target; the result is arithmetic, not an independent audit.
     content:
       type: string
       description: Content or URL for content extraction, or text for content verification.
@@ -584,7 +807,7 @@ input_schema:
       description: DNS record type; Email Security also accepts SPF, DMARC, and DKIM aliases that query TXT records.
     indicator:
       type: string
-      description: THREAT_INTELLIGENCE_INDICATOR indicator.
+      description: MALWARE_DETECTION_HASH file hash or THREAT_INTELLIGENCE_INDICATOR indicator.
     cve_id:
       type: string
       description: CVE_LOOKUP_CVSS or VULNERABILITY_TRIAGE_GENERAL identifier.
@@ -735,6 +958,27 @@ output_schema:
     cues:
       type: array
       items: { type: string }
+    ai_probability:
+      type: [number, "null"]
+      minimum: 0
+      maximum: 1
+      description: AI_TEXT_DETECTION_GENERAL detector probability, when the configured detector returns one.
+    manipulation_probability:
+      type: [number, "null"]
+      minimum: 0
+      maximum: 1
+      description: DEEPFAKE_DETECTION_GENERAL manipulation probability, when the configured detector returns one.
+    signal:
+      type: string
+      enum: [ai_likely, human_likely, mixed, indeterminate, manipulated_likely, authentic_likely, provenance_consistent, provenance_inconsistent]
+      description: Intent-specific detector or provenance signal. Indeterminate means there is not enough evidence for a conclusion.
+    media_type:
+      type: string
+      enum: [image, video, audio, unknown]
+    indicators:
+      type: array
+      items: { type: string }
+      description: Handler-produced media or text analysis indicators; may be empty when evidence is unavailable.
     flagged:
       type: boolean
     categories:
@@ -760,10 +1004,23 @@ output_schema:
       items:
         type: object
         properties:
+          source_id: { type: string }
+          label: { type: string }
+          family: { type: string }
+          first_seen: { type: string }
           threat_type: { type: string }
           platform_type: { type: string }
           threat_entry: { type: string }
           source: { type: string }
+    indicator:
+      type: string
+      description: Normalized file hash returned by MALWARE_DETECTION_HASH.
+    indicator_type:
+      type: string
+      enum: [md5, sha1, sha256]
+    known_malicious:
+      type: boolean
+      description: True when the configured malware lookup returns a match. False by itself is not proof of benign status; inspect verdict and uncertainty to distinguish no-match from unavailable lookup.
     balance_gwei:
       type: [number, "null"]
       minimum: 0
@@ -790,6 +1047,31 @@ output_schema:
     rpc_host:
       type: string
       description: RPC host that returned the block-pinned on-chain value.
+    period_start:
+      type: string
+      description: SLA_COMPLIANCE_GENERAL UTC start of the caller-supplied measured period.
+    period_end:
+      type: string
+      description: SLA_COMPLIANCE_GENERAL UTC end of the caller-supplied measured period.
+    period_seconds:
+      type: [integer, "null"]
+      minimum: 0
+    measured_seconds:
+      type: [integer, "null"]
+      minimum: 0
+    downtime_seconds:
+      type: [integer, "null"]
+      minimum: 0
+    target_uptime_percent:
+      type: [number, "null"]
+      minimum: 0
+      maximum: 100
+    observed_uptime_percent:
+      type: [number, "null"]
+      minimum: 0
+      maximum: 100
+    meets_target:
+      type: [boolean, "null"]
     published:
       type: string
     references:
@@ -917,15 +1199,20 @@ semantics:
     - TWITTER_SEARCH_GENERAL
     - SENTIMENT_ANALYSIS_GENERAL
     - ONCHAIN_METRIC_VERIFY_GENERAL
+    - SLA_COMPLIANCE_GENERAL
     - ACADEMIC_SEARCH_GENERAL
     - CONTENT_EXTRACTION_GENERAL
     - CONTENT_VERIFICATION_GENERAL
     - TEXT_AUTHENTICITY_CHECK_GENERAL
+    - AI_TEXT_DETECTION_GENERAL
+    - DEEPFAKE_DETECTION_GENERAL
+    - MEDIA_AUTHENTICITY_CHECK_GENERAL
     - IMAGE_VERIFICATION_GENERAL
     - VIDEO_VERIFICATION_GENERAL
     - CONTENT_MODERATION_GENERAL
     - URL_SCAN_VERDICT
     - EMAIL_SECURITY_GENERAL
+    - MALWARE_DETECTION_HASH
     - CVE_LOOKUP_CVSS
     - SSL_VERIFICATION_CERT
     - DNS_RECORD_LOOKUP_GENERAL

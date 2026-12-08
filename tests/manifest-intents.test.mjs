@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { VERITY_INTENTS } from "../dist/intents/catalogue.js";
 import { TELEGRAPH_CANONICAL_NAME } from "../dist/intents/canonical-name.js";
 
 function listFrom(text, pattern) {
@@ -21,43 +20,18 @@ function manifestIntentLists(text) {
   return [endpoint, inputSchema, supported];
 }
 
-test("canonical evaluation intents are declared consistently while original manifest intents remain", async () => {
-  const unadvertised = [
-    "NEWS_SEARCH", "WEB_SEARCH", "TWITTER_SEARCH", "SENTIMENT_ANALYSIS", "ONCHAIN_METRIC_VERIFY", "SLA_COMPLIANCE",
-    "THREAT_INTELLIGENCE", "THREAT_INTELLIGENCE_INDICATOR"
-  ];
-  const expected = VERITY_INTENTS.filter(intent => !unadvertised.includes(intent));
-  assert.equal(expected.length, 31);
+test("all miner manifests declare the same 35 canonical intents", async () => {
+  const expected = [...new Set(Object.values(TELEGRAPH_CANONICAL_NAME))].sort();
+  assert.equal(expected.length, 35);
 
-  for (const path of ["miner.yaml", "miner.yaml.template"]) {
+  for (const path of ["miner.yaml", "miner.yaml.template", "miner-integrate-candidate.yaml"]) {
     const text = await readFile(path, "utf8");
     for (const list of manifestIntentLists(text)) {
-      assert.deepEqual(list, expected, `${path} intent list`);
-      for (const intent of unadvertised) assert.equal(list.includes(intent), false);
-      for (const intent of ["VULNERABILITY_TRIAGE_GENERAL", "CVE_LOOKUP_CVSS", "SENTIMENT_ANALYSIS_GENERAL"]) {
-        assert.equal(list.includes(intent), true, `${path} must declare ${intent}`);
-      }
-    }
-    assert.match(text, /name: indicator[\s\S]*?intents: \[MALWARE_DETECTION\]/);
-    assert.doesNotMatch(text, /intents: \[THREAT_INTELLIGENCE_INDICATOR\]/);
-    assert.match(text, /Reserved for the retained local THREAT_INTELLIGENCE_INDICATOR handler, which is intentionally not advertised/);
-    assert.match(text, /name: cve_id[\s\S]*?intents: \[CVE_LOOKUP_CVSS, VULNERABILITY_TRIAGE_GENERAL\]/);
-    assert.match(text, /name: text[\s\S]*?intents: \[SENTIMENT_ANALYSIS_GENERAL\]/);
-    for (const field of ["malicious", "cvss_score", "cvss_base_score", "sentiment", "score", "reason"]) {
-      assert.match(text, new RegExp(`^    ${field}:`, "m"), `${path} output schema must document ${field}`);
+      assert.deepEqual([...list].sort(), expected, `${path} intent list`);
     }
   }
 
   const candidate = await readFile("miner-integrate-candidate.yaml", "utf8");
-  const removedUntilSupported = new Set([
-    "AI_TEXT_DETECTION_GENERAL", "MALWARE_DETECTION_HASH", "DEEPFAKE_DETECTION_GENERAL",
-    "MEDIA_AUTHENTICITY_CHECK_GENERAL", "SLA_COMPLIANCE_GENERAL"
-  ]);
-  const candidateExpected = [...new Set(Object.values(TELEGRAPH_CANONICAL_NAME))]
-    .filter(intent => !removedUntilSupported.has(intent))
-    .sort();
-  for (const list of manifestIntentLists(candidate)) assert.deepEqual([...list].sort(), candidateExpected);
-
   const mappingStart = candidate.indexOf("intent_mapping:\n");
   assert.notEqual(mappingStart, -1, "candidate should declare canonical intent mappings");
   const mappingTail = candidate.slice(mappingStart + "intent_mapping:\n".length);
@@ -75,12 +49,11 @@ test("canonical evaluation intents are declared consistently while original mani
     "CODE_PATCH_VERIFY_GENERAL", "CVE_LOOKUP_CVSS", "CONTENT_VERIFICATION_GENERAL",
     "CODE_REVIEW_GENERAL", "EMAIL_SECURITY_GENERAL", "SECURITY_REVIEW_GENERAL",
     "RESEARCH_SYNTHESIS_GENERAL", "ONCHAIN_METRIC_VERIFY_GENERAL", "VULNERABILITY_TRIAGE_GENERAL",
-    "URL_SCAN_VERDICT", "THREAT_IP_REPUTATION_GENERAL", "TWITTER_SEARCH_GENERAL"
+    "URL_SCAN_VERDICT", "THREAT_IP_REPUTATION_GENERAL", "TWITTER_SEARCH_GENERAL",
+    "AI_TEXT_DETECTION_GENERAL", "MALWARE_DETECTION_HASH", "DEEPFAKE_DETECTION_GENERAL",
+    "MEDIA_AUTHENTICITY_CHECK_GENERAL", "SLA_COMPLIANCE_GENERAL"
   ]) {
     assert.ok(mappedIntents.includes(intent), `candidate should map failed intent ${intent}`);
-  }
-  for (const intent of ["DEEPFAKE_DETECTION_GENERAL", "MEDIA_AUTHENTICITY_CHECK_GENERAL", "SLA_COMPLIANCE_GENERAL"]) {
-    assert.equal(mappedIntents.includes(intent), false, `candidate must omit unsupported intent ${intent}`);
   }
   const cveMapping = mappingFor("CVE_LOOKUP_CVSS");
   for (const field of ["cve_id", "cvss_score", "score_version", "source", "retrieved_at", "severity"]) {
@@ -101,6 +74,19 @@ test("canonical evaluation intents are declared consistently while original mani
   for (const field of ["ip_address", "abuse_confidence_score", "total_reports", "provider", "evidence", "uncertainty", "retrieved_at"]) {
     assert.match(ipReputationMapping, new RegExp(`^      ${field}:\\n        path: (?:answer\\.)?${field}$`, "m"));
     assert.match(candidate, new RegExp(`^    ${field}:`, "m"), `candidate output schema must document ${field}`);
+  }
+  for (const [intent, fields] of [
+    ["AI_TEXT_DETECTION_GENERAL", ["signal", "ai_probability", "indicators"]],
+    ["MALWARE_DETECTION_HASH", ["indicator_type", "indicator", "known_malicious", "matches"]],
+    ["DEEPFAKE_DETECTION_GENERAL", ["media_type", "signal", "manipulation_probability", "indicators"]],
+    ["MEDIA_AUTHENTICITY_CHECK_GENERAL", ["media_type", "signal", "indicators"]],
+    ["SLA_COMPLIANCE_GENERAL", ["metric", "period_start", "period_end", "observed_uptime_percent", "meets_target"]]
+  ]) {
+    const mapping = mappingFor(intent);
+    for (const field of fields) {
+      assert.match(mapping, new RegExp(`^      ${field}:\\n        path: answer\\.${field}$`, "m"));
+      assert.match(candidate, new RegExp(`^    ${field}:`, "m"), `candidate output schema must document ${field}`);
+    }
   }
   assert.match(candidate, /no_match means no listing was returned by queried feeds, not that the URL is guaranteed safe/);
 });
